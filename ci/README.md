@@ -347,6 +347,24 @@ This also checks inherited candidates when a PR changes only
 metadata or documentation; the actual stacked PR base is used only to select
 validation jobs.
 
+New releases must fetch their source archive and every `mirror_urls` fallback
+from a `sonic-net` GitHub repository or the module's approved upstream origin in
+[source_origins.json](source_origins.json). GitHub entries name the exact
+owner and repository. Distribution entries match the host and package path.
+When adding a new upstream project or distribution path, include its origin and
+evidence of ownership in the publication PR. Review the ancestry of Git commit
+archives against the upstream branch. GitHub can serve a fork's commit through
+the upstream repository's URL even when the commit only exists in the fork.
+
+The publication check applies to unpublished candidates, including inherited
+candidates in stacked PRs. Consumers can also check exactly the manifests
+their build resolved, including older releases, with
+`python3 -IS ci/check_source_origin.py --module NAME path/to/source.json`
+or `--batch FILE`. A batch is a JSON array of objects with `module` and
+`source` fields, where `source` contains the fetched manifest. Use `-` for
+standard input. This policy covers archive manifests. Repository-rule
+downloads and the Bazel Central Registry use their own source policies.
+
 Archive entries may use Bazel's standard `archive_type` field to select the
 extraction format. This field does not change the maintenance boundary below.
 

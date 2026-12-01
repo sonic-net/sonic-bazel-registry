@@ -56,7 +56,7 @@ class FixtureTestCase(unittest.TestCase):
             f'module(name = "{module}", version = "{version}")\n'
         )
         write_json(entry / "source.json", {
-            "url": "https://example.invalid/source.tar.gz",
+            "url": f"https://github.com/sonic-net/{module}/archive/v{version}.tar.gz",
             "integrity": digest(b"source archive"),
         })
         if configured:
@@ -558,6 +558,24 @@ class SelectionTests(FixtureTestCase):
 
 class VersionPolicyTests(FixtureTestCase):
     """Exercise publication boundaries with real Git histories, including stacks."""
+
+    def test_new_release_cannot_copy_a_published_personal_mirror(self) -> None:
+        old = self.entry("alpha", "1.0.0")
+        source = json.loads((old / "source.json").read_text())
+        source["mirror_urls"] = ["https://github.com/a-contributor/alpha/archive/v1.tar.gz"]
+        write_json(old / "source.json", source)
+        base = self.commit("historic personal mirror")
+        (old / "README.md").write_text("Old release notes.")
+        docs = self.commit("document the published release")
+        self.assertEqual(self.selected(base, docs), set())
+        new = self.entry("alpha", "2.0.0")
+        write_json(new / "source.json", source)
+        head = self.commit("copy the old mirror into a release")
+        for kwargs in ({"base": base}, {"base": None, "latest_versions": True, "push": True}):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(
+                registry_ci.RegistryError, "alpha@2.0.0:.*unapproved mirror_urls"
+            ):
+                registry_ci.plan(self.root, head=head, published=base, **kwargs)
 
     def test_dependency_alignment_requires_exact_base_and_modules_tree(self) -> None:
         self.entry("beta", "1.0.0")

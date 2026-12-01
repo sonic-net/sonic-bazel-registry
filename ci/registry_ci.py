@@ -46,6 +46,10 @@ _GITHUB_SPEC = importlib.util.spec_from_file_location("registry_github_sources",
 assert _GITHUB_SPEC is not None and _GITHUB_SPEC.loader is not None
 github_sources = importlib.util.module_from_spec(_GITHUB_SPEC)
 _GITHUB_SPEC.loader.exec_module(github_sources)
+_ORIGIN_SPEC = importlib.util.spec_from_file_location("registry_source_origin", Path(__file__).with_name("check_source_origin.py"))
+assert _ORIGIN_SPEC is not None and _ORIGIN_SPEC.loader is not None
+source_origin = importlib.util.module_from_spec(_ORIGIN_SPEC)
+_ORIGIN_SPEC.loader.exec_module(source_origin)
 P4_MODULES = {"p4c", "p4lang-bmv2", "sonic-dash", "sonic-pins"}
 RUNNERS = {
     "amd64": ["self-hosted", "Linux", "X64", "debian-trixie-container"],
@@ -679,6 +683,12 @@ def check_version_policy(root: Path, published: str, head: str,
         require(len(candidates) <= 1,
                 f"{module}: multiple unreleased candidates relative to {published}: {', '.join(candidates)}; "
                 "consolidate the unmerged stack into one candidate and update its consumers")
+        for version in candidates:
+            source = json.loads(git(root, "show", f"{head}:{path}/{version}/source.json"))
+            try:
+                source_origin.check_archive(module, source, read_json(source_origin.POLICY))
+            except ValueError as error:
+                raise RegistryError(f"{module}@{version}: {error}") from error
         print(f"Version policy: {module}: candidates={candidates}, published={published}", file=sys.stderr)
     return published_entries, aligned_entries
 
