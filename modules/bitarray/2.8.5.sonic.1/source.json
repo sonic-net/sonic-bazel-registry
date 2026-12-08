@@ -1,0 +1,13 @@
+{
+  "integrity": "sha256-Kgi9Ab+h9eJMDAXVVyL1LgR6oT/jeN6mOxqnc8egGrg=",
+  "overlay": {
+    "BUILD.bazel": "sha256-y1bNbsheQF/06gzpTlJMjRe6aepxU6qYN9D89CbPk5o=",
+    "MODULE.bazel": "sha256-eyPK+OeIPR6B0/9N3zdE0ZnBWZq50Zt43EE0B+2RMtM=",
+    "packaging.bzl": "sha256-5Kyn5tf+UQHK0ipr77RXIiQrPkYV2AoAU9x5vAWOwMA=",
+    "tests/upstream_contract.json": "sha256-b7Xu0lRv1KJo0ceuLW1tM5OEropjDM0Rl4oQpCWACq8=",
+    "tests/upstream_test.py": "sha256-0FhOzWSqMeUSoLNaozb9GxvYLW3KNWVyc9XOBJzoqaI=",
+    "tests/wheel_contract_test.py": "sha256-3CteIpJbWyjJ5VHPvb5jSmvq29TcsCT9W18ZjAvknHc="
+  },
+  "strip_prefix": "bitarray-5ce583bb5003fef6b960cf7935472f89b9f1e10f",
+  "url": "https://github.com/ilanschnell/bitarray/archive/5ce583bb5003fef6b960cf7935472f89b9f1e10f.tar.gz"
+}
