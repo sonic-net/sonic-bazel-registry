@@ -102,7 +102,7 @@ index 0000000..7502f95
 +    },
 +)
 diff --git a/apt/private/BUILD.bazel b/apt/private/BUILD.bazel
-index 689726d..249cb70 100644
+index 689726d..a2bb081 100644
 --- a/apt/private/BUILD.bazel
 +++ b/apt/private/BUILD.bazel
 @@ -6,6 +6,7 @@ exports_files([
@@ -113,7 +113,7 @@ index 689726d..249cb70 100644
      "install.sh",
  ])
  
-@@ -208,3 +209,12 @@ bzl_library(
+@@ -208,3 +209,13 @@ bzl_library(
      visibility = ["//apt:__subpackages__"],
      deps = [":pkgconfig", ":util"],
  )
@@ -121,6 +121,7 @@ index 689726d..249cb70 100644
 +
 +py_test(
 +    name = "prepare_deb_payload_test",
++    imports = ["."],
 +    srcs = [
 +        "prepare_deb_payload.py",
 +        "prepare_deb_payload_test.py",

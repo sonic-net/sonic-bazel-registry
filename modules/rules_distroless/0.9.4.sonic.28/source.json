@@ -69,7 +69,7 @@
         "0063-expand-foreign-header-directories.patch": "sha256-2gwU+KdK70LFKfvV6gSPOlTP0MPH+o539MmhQFaRGv0=",
         "0064-module-version-26.patch": "sha256-+sArJgU5gK5lhkNSD/j+6OFPUkqZXFl9V+luqtcDJ0g=",
         "0065-fetch-native-tools-lock-from-sonic-net.patch": "sha256-LVeIqzsDwKVHUzUke0Pkgy1MEeH1JHWI7SlpcwVNLMk=",
-        "0066-shared-debian-payload-repository.patch": "sha256-haoaJkDEn2i/dfUyd+bU5Jt8eAzg/kHczeellstH/3M="
+        "0066-shared-debian-payload-repository.patch": "sha256-N+L8jThOiLZMepd+hJ7mcQKfxNrK6yWKbNlaGf7MSbM="
     },
     "patch_strip": 1,
     "overlay": {
