@@ -1,0 +1,499 @@
+diff --git a/MODULE.bazel b/MODULE.bazel
+index 3d81eb1..e914f74 100644
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -1,6 +1,6 @@
+ module(
+     name = "rules_distroless",
+-    version = "0.9.4.sonic.27",
++    version = "0.9.4.sonic.28",
+     compatibility_level = 1,
+ )
+ 
+diff --git a/apt/extensions.bzl b/apt/extensions.bzl
+index aa46497..03eaa07 100644
+--- a/apt/extensions.bzl
++++ b/apt/extensions.bzl
+@@ -4,6 +4,7 @@ load("@bazel_tools//tools/build_defs/repo:utils.bzl", "read_netrc", "read_user_n
+ load("//apt/private:apt_deb_repository.bzl", "deb_repository")
+ load("//apt/private:apt_dep_resolver.bzl", "dependency_resolver")
+ load("//apt/private:configuration.bzl", "export_lock_repository", "export_requests", "install_requests", "read_sources", "requests_document", "selected_lock_tags", "uses_unified_lock")
++load("//apt/private:deb_archive.bzl", "archive_name", "declare_archive_repositories")
+ load("//apt/private:deb_filemap.bzl", "deb_filemap", "package_catalog", "package_catalog_name", "package_catalog_repository")
+ load("//apt/private:deb_import.bzl", "deb_import")
+ load("//apt/private:pkgconfig_metadata.bzl", "pkgconfig_metadata")
+@@ -265,8 +266,10 @@ def _distroless_extension(mctx):
+     updates = [tag for module in mctx.modules if module.is_root for tag in module.tags.export_lock]
+     unified = uses_unified_lock(mctx, source_document)
+     imports, _ = selected_lock_tags(mctx, require_one_root_lock = unified)
++    archives = {}
+     if imports and not updates and unified:
+-        declare_locked_imports(mctx, [], installs, source_document)
++        declare_locked_imports(mctx, [], archives, installs, source_document)
++        declare_archive_repositories(archives)
+ 
+         # This path only reads tracked source, request and lock files. Bazel
+         # can recompute it exactly, so keep its repositories out of the
+@@ -537,6 +540,9 @@ def _distroless_extension(mctx):
+     # Generate a repo per package which will be aliased by hub repo.
+     for (package_key, package) in glock.packages().items():
+         (suite, name, arch, version) = lockfile.parse_package_key(package_key)
++        urls = [uri.rstrip("/") + "/" + package["filename"] for uri in sources[package["suite"]]["uris"]]
++        archive = archive_name(package["sha256"])
++        archives.setdefault(archive, {}).update({url: True for url in urls})
+ 
+         # Each package publishes its own file list in a leaf repo to avoid circular deps.
+         # Storing these in a file instead of passing filemaps as attributes cuts down lockfile size considerably.
+@@ -574,9 +580,11 @@ def _distroless_extension(mctx):
+     # They do not participate in package-index resolution or rewrite their locks.
+     if not updates:
+         if unified:
+-            declare_locked_imports(mctx, dependency_sets.keys())
++            declare_locked_imports(mctx, dependency_sets.keys(), archives)
+         else:
+-            declare_legacy_locked_imports(mctx, dependency_sets.keys())
++            declare_legacy_locked_imports(mctx, dependency_sets.keys(), archives)
++
++    declare_archive_repositories(archives)
+ 
+     if not use_facts:
+         for mod in mctx.modules:
+diff --git a/apt/payload.bzl b/apt/payload.bzl
+new file mode 100644
+index 0000000..7502f95
+--- /dev/null
++++ b/apt/payload.bzl
+@@ -0,0 +1,37 @@
++"""Analysis-time access to prepared Debian package contents."""
++
++DebPayloadInfo = provider(
++    doc = "Ordered Debian payloads in the selected package closure.",
++    fields = {
++        "entries": "Postorder depset of (original archive, prepared TAR, member index) File tuples.",
++    },
++)
++
++def _deb_payload_set_impl(ctx):
++    tar, index = ctx.file.tar, ctx.file.index
++    if ctx.attr.prepared:
++        _, tar, index = ctx.attr.prepared[DebPayloadInfo].entries.to_list()[0]
++    direct = [(ctx.file.original, tar, index)] if ctx.file.original else []
++    return [
++        DebPayloadInfo(entries = depset(
++            direct = direct,
++            transitive = [dep[DebPayloadInfo].entries for dep in ctx.attr.srcs],
++            order = "postorder",
++        )),
++        DefaultInfo(files = depset(
++            direct = [tar, index] if direct else [],
++            transitive = [dep[DefaultInfo].files for dep in ctx.attr.srcs],
++            order = "postorder",
++        )),
++    ]
++
++deb_payload_set = rule(
++    implementation = _deb_payload_set_impl,
++    attrs = {
++        "srcs": attr.label_list(providers = [DebPayloadInfo]),
++        "prepared": attr.label(providers = [DebPayloadInfo]),
++        "original": attr.label(allow_single_file = True),
++        "tar": attr.label(allow_single_file = [".tar"]),
++        "index": attr.label(allow_single_file = [".json"]),
++    },
++)
+diff --git a/apt/private/BUILD.bazel b/apt/private/BUILD.bazel
+index 689726d..249cb70 100644
+--- a/apt/private/BUILD.bazel
++++ b/apt/private/BUILD.bazel
+@@ -6,6 +6,7 @@ exports_files([
+     "dpkg_status.sh",
+     "copy.sh.tmpl",
+     "package.BUILD.tmpl",
++    "prepare_deb_payload.py",
+     "install.sh",
+ ])
+ 
+@@ -208,3 +209,12 @@ bzl_library(
+     visibility = ["//apt:__subpackages__"],
+     deps = [":pkgconfig", ":util"],
+ )
++
++
++py_test(
++    name = "prepare_deb_payload_test",
++    srcs = [
++        "prepare_deb_payload.py",
++        "prepare_deb_payload_test.py",
++    ],
++)
+diff --git a/apt/private/deb_archive.bzl b/apt/private/deb_archive.bzl
+index 762bc9c..5cea3ef 100644
+--- a/apt/private/deb_archive.bzl
++++ b/apt/private/deb_archive.bzl
+@@ -64,3 +64,60 @@ deb_contents = repository_rule(
+     implementation = _contents_impl,
+     attrs = {"archive": attr.label(mandatory = True)},
+ )
++
++def deb_payload_name(sha256):
++    return archive_name(sha256) + "_payload"
++
++def declare_archive_repositories(archives):
++    for name, urls in archives.items():
++        sha256 = name.removeprefix("apt_archive_")
++        deb_archive(name = name, sha256 = sha256, urls = urls.keys())
++        deb_payload(name = deb_payload_name(sha256), archive = "@%s//:members.json" % name)
++
++def _payload_impl(ctx):
++    root, members = archive_members(ctx, ctx.attr.archive)
++    source = root.get_child(members["data"])
++    ctx.watch(source)
++    python = ctx.which("python3")
++    if not python:
++        fail("Preparing Debian package contents requires python3 on PATH")
++    zstd = ctx.which("zstd") if source.basename.endswith(".zst") else None
++    if source.basename.endswith(".zst") and not zstd:
++        fail("Preparing " + source.basename + " requires zstd on PATH")
++    result = ctx.execute([
++        python,
++        ctx.path(ctx.attr._prepare),
++        source,
++        ctx.path("payload.tar"),
++        ctx.path("index.json"),
++        zstd or "",
++    ])
++    if result.return_code:
++        fail("Cannot prepare %s: %s" % (source, result.stderr))
++    original = str(ctx.attr.archive).rsplit(":", 1)[0] + ":" + members["data"]
++    ctx.file("BUILD.bazel", """
++load("@rules_distroless//apt:payload.bzl", "deb_payload_set")
++exports_files(["payload.tar", "index.json"])
++deb_payload_set(
++    name = "payload",
++    original = {original},
++    tar = "payload.tar",
++    index = "index.json",
++    visibility = ["//visibility:public"],
++)
++""".format(original = repr(original)))
++
++deb_payload = repository_rule(
++    implementation = _payload_impl,
++    doc = """Prepare one package's uncompressed TAR and ordered JSON index.
++
++The index preserves member metadata and duplicates. Offsets are byte offsets
++in payload.tar for contiguous regular files. Other entries, including sparse
++files, have a null offset and retain their representation in the original TAR.
++""",
++    attrs = {
++        "archive": attr.label(mandatory = True, allow_single_file = [".json"]),
++        "_prepare": attr.label(default = Label("//apt/private:prepare_deb_payload.py"), allow_single_file = True),
++    },
++    environ = ["PATH"],
++)
+diff --git a/apt/private/locked_import.bzl b/apt/private/locked_import.bzl
+index 197ad1b..d2711bc 100644
+--- a/apt/private/locked_import.bzl
++++ b/apt/private/locked_import.bzl
+@@ -1,5 +1,5 @@
+ load(":native_tools.bzl", "native_tools_packages", "native_tools_repository")
+-load(":deb_archive.bzl", "archive_name", "deb_archive", "deb_contents")
++load(":deb_archive.bzl", "archive_name", "deb_contents")
+ """Import reviewed runtime package graphs through the existing APT repositories."""
+ 
+ load(":configuration.bzl", "export_lock_repository", "requests_document", "selected_lock_tags")
+@@ -155,7 +155,7 @@ def _requested_sets(document, installs):
+                 roots[key.rsplit("=", 1)[0]] = document["packages"][key]["version"]
+     return result
+ 
+-def declare_locked_imports(mctx, existing_sets, installs = [], source_document = None):
++def declare_locked_imports(mctx, existing_sets, archives, installs = [], source_document = None):
+     """Import one package graph once, exporting requested payload/library views."""
+     imports, selected = selected_lock_tags(mctx)
+     if not selected:
+@@ -224,7 +224,6 @@ def declare_locked_imports(mctx, existing_sets, installs = [], source_document =
+     }
+     catalog_name = package_catalog_name(imported, groups.keys())
+     package_catalog_repository(name = catalog_name, content = json.encode(package_catalog(imported)))
+-    archives = {}
+     content_repositories = {}
+     for key, package in imported.items():
+         checksum = package["sha256"]
+@@ -245,8 +244,6 @@ def declare_locked_imports(mctx, existing_sets, installs = [], source_document =
+             archives.setdefault(name, {}).update({url: True for url in urls})
+             tools["@%s//:members.json" % name] = key
+         native_tools_repository(name = "apt_native_tools", archives = tools)
+-    for name, urls in archives.items():
+-        deb_archive(name = name, sha256 = name.removeprefix("apt_archive_"), urls = urls.keys())
+     for name in content_repositories:
+         deb_contents(name = name + "_contents", archive = "@%s//:members.json" % name)
+     for key in libraries:
+@@ -331,7 +328,7 @@ def declare_locked_imports(mctx, existing_sets, installs = [], source_document =
+             },
+         )
+ 
+-def declare_legacy_locked_imports(mctx, existing_sets):
++def declare_legacy_locked_imports(mctx, existing_sets, archives):
+     """Reuse deb_import/deb_postfix and the hub generator without index resolution.
+ 
+     Runtime imports intentionally do not publish C++ compilation targets: a
+@@ -363,10 +360,13 @@ def declare_legacy_locked_imports(mctx, existing_sets):
+                     fail("locked APT package repository names collide: " + key)
+                 package_repositories[name] = True
+                 package = imported_packages[key]
++                urls = [uri.rstrip("/") + "/" + package["filename"] for uri in document["sources"][package["suite"]]["uris"]]
++                archive = archive_name(package["sha256"])
++                archives.setdefault(archive, {}).update({url: True for url in urls})
+                 deb_import(
+                     name = name,
+                     target_name = name,
+-                    urls = [uri.rstrip("/") + "/" + package["filename"] for uri in document["sources"][package["suite"]]["uris"]],
++                    urls = urls,
+                     sha256 = package["sha256"],
+                     package_name = package["name"],
+                     depends_on = package["depends_on"],
+diff --git a/apt/private/package.BUILD.tmpl b/apt/private/package.BUILD.tmpl
+index dc55141..dc56c2f 100644
+--- a/apt/private/package.BUILD.tmpl
++++ b/apt/private/package.BUILD.tmpl
+@@ -1,5 +1,7 @@
+ """Generated by rules_distroless. DO NOT EDIT."""
+ 
++load("@rules_distroless//apt:payload.bzl", "deb_payload_set")
++
+ alias(
+     name = "deb",
+     actual = {deb_targets},
+@@ -24,6 +26,19 @@ filegroup(
+     visibility = ["//visibility:public"],
+ )
+ 
++deb_payload_set(
++    name = "prepared_data",
++    original = ":raw_data",
++    prepared = {prepared_data},
++    visibility = ["//visibility:public"],
++)
++
++deb_payload_set(
++    name = "prepared_packages",
++    srcs = {prepared_deps} + [":prepared_data"],
++    visibility = ["//visibility:public"],
++)
++
+ alias(
+     name = "control",
+     actual = {control_targets},
+diff --git a/apt/private/prepare_deb_payload.py b/apt/private/prepare_deb_payload.py
+new file mode 100644
+index 0000000..0264299
+--- /dev/null
++++ b/apt/private/prepare_deb_payload.py
+@@ -0,0 +1,48 @@
++"""Publish the original uncompressed TAR stream and its ordered member index."""
++
++import bz2
++import gzip
++import json
++import lzma
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++import tarfile
++
++
++def prepare_payload(source, payload, index, zstd):
++    suffix = source.suffix
++    if suffix == ".tar":
++        payload.symlink_to(source.resolve())
++    elif suffix == ".zst":
++        with payload.open("wb") as destination:
++            subprocess.run([zstd, "-d", "-c", "--", str(source)], stdout=destination, check=True)
++    else:
++        opener = {".gz": gzip.open, ".bz2": bz2.open, ".xz": lzma.open, ".lzma": lzma.open}[suffix]
++        with opener(source, "rb") as decoded, payload.open("wb") as destination:
++            shutil.copyfileobj(decoded, destination, length=1 << 20)
++
++    with tarfile.open(payload, "r:", encoding="utf-8", errors="surrogateescape") as archive:
++        members = [{
++            "path": member.name,
++            "type": member.type.decode("latin-1"),
++            "mode": member.mode,
++            "uid": member.uid,
++            "gid": member.gid,
++            "uname": member.uname,
++            "gname": member.gname,
++            "mtime": member.mtime,
++            "size": member.size,
++            "link": member.linkname,
++            "devmajor": member.devmajor,
++            "devminor": member.devminor,
++            "pax": member.pax_headers,
++            "offset": member.offset_data if member.isfile() and member.sparse is None else None,
++        } for member in archive]
++    index.write_text(json.dumps({"version": 1, "members": members}, separators=(",", ":")) + "\n", encoding="utf-8")
++
++
++if __name__ == "__main__":
++    source, payload, index, zstd = sys.argv[1:]
++    prepare_payload(Path(source), Path(payload), Path(index), zstd)
+diff --git a/apt/private/prepare_deb_payload_test.py b/apt/private/prepare_deb_payload_test.py
+new file mode 100644
+index 0000000..6608ceb
+--- /dev/null
++++ b/apt/private/prepare_deb_payload_test.py
+@@ -0,0 +1,70 @@
++import bz2
++import gzip
++import io
++import json
++import lzma
++from pathlib import Path
++import tarfile
++import tempfile
++import unittest
++
++from prepare_deb_payload import prepare_payload
++
++
++class PreparePayloadTest(unittest.TestCase):
++    def test_preserves_stream_and_indexes_ordered_members(self):
++        original = io.BytesIO()
++        with tarfile.open(fileobj=original, mode="w", format=tarfile.PAX_FORMAT) as archive:
++            for content in (b"first", b"replacement"):
++                entry = tarfile.TarInfo("usr/share/file with spaces")
++                entry.size = len(content)
++                entry.uid, entry.gid, entry.mode = 123, 456, 0o640
++                entry.pax_headers = {"SCHILY.xattr.user.label": "test"}
++                archive.addfile(entry, io.BytesIO(content))
++            link = tarfile.TarInfo("usr/share/alias")
++            link.type, link.linkname = tarfile.LNKTYPE, entry.name
++            archive.addfile(link)
++            device = tarfile.TarInfo("dev/example")
++            device.type, device.devmajor, device.devminor = tarfile.CHRTYPE, 9, 7
++            archive.addfile(device)
++
++        stream = original.getvalue()
++        for suffix, encode in (
++            ("", bytes),
++            (".gz", gzip.compress),
++            (".bz2", bz2.compress),
++            (".xz", lzma.compress),
++            (".lzma", lambda data: lzma.compress(data, format=lzma.FORMAT_ALONE)),
++        ):
++            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as directory:
++                root = Path(directory)
++                source, payload, index = root / ("data.tar" + suffix), root / "payload.tar", root / "index.json"
++                source.write_bytes(encode(stream))
++                prepare_payload(source, payload, index, "")
++                self.assertEqual(payload.read_bytes(), stream)
++                first, last, link, device = json.loads(index.read_text(encoding="utf-8"))["members"]
++                for entry, content in ((first, b"first"), (last, b"replacement")):
++                    self.assertEqual(entry["path"], "usr/share/file with spaces")
++                    self.assertEqual((entry["uid"], entry["gid"], entry["mode"]), (123, 456, 0o640))
++                    self.assertEqual(entry["pax"]["SCHILY.xattr.user.label"], "test")
++                    with payload.open("rb") as data:
++                        data.seek(entry["offset"])
++                        self.assertEqual(data.read(entry["size"]), content)
++                self.assertEqual(link["link"], "usr/share/file with spaces")
++                self.assertIsNone(link["offset"])
++                self.assertEqual((device["devmajor"], device["devminor"]), (9, 7))
++                self.assertIsNone(device["offset"])
++
++    def test_rejects_truncated_member(self):
++        with tempfile.TemporaryDirectory() as directory:
++            root = Path(directory)
++            source = root / "data.tar"
++            entry = tarfile.TarInfo("truncated")
++            entry.size = 1000
++            source.write_bytes(entry.tobuf() + b"short")
++            with self.assertRaises(tarfile.ReadError):
++                prepare_payload(source, root / "payload.tar", root / "index.json", "")
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/apt/private/translate_dependency_set.bzl b/apt/private/translate_dependency_set.bzl
+index 532fc6e..11edfe4 100644
+--- a/apt/private/translate_dependency_set.bzl
++++ b/apt/private/translate_dependency_set.bzl
+@@ -1,6 +1,6 @@
+ "repository rule for generating a dependency graph from a lockfile."
+ 
+-load(":deb_archive.bzl", "archive_name")
++load(":deb_archive.bzl", "archive_name", "deb_payload_name")
+ load(":lockfile.bzl", "lockfile")
+ load(":starlark_codegen_utils.bzl", "starlark_codegen_utils")
+ load(":util.bzl", "util")
+@@ -10,6 +10,7 @@ _ROOT_BUILD_TMPL = """\
+ "Generated by rules_distroless. DO NOT EDIT."
+ 
+ load("@rules_distroless//apt:defs.bzl", "dpkg_status")
++load("@rules_distroless//apt:payload.bzl", "deb_payload_set")
+ load("@rules_distroless//distroless:defs.bzl", "flatten")
+ 
+ exports_files(['packages.bzl'])
+@@ -84,6 +85,15 @@ filegroup(
+     visibility = ["//visibility:public"],
+ )
+ 
++deb_payload_set(
++    name = "prepared_packages",
++    srcs = select({{
++        "//:linux_%s" % arch: ["//%s/%s:prepared_packages" % (package, arch) for package in packages]
++        for arch, packages in _PACKAGES.items()
++    }}) if _PACKAGES else [],
++    visibility = ["//visibility:public"],
++)
++
+ # Original pkg-config files for the target architecture's package closure.
+ filegroup(
+     name = "pkgconfig",
+@@ -150,6 +160,18 @@ filegroup(
+     visibility = ["//visibility:public"],
+ )
+ 
++alias(
++    name = "prepared_data",
++    actual = select({prepared_data_targets}, no_match_error = NO_MATCH_ERROR),
++    visibility = ["//visibility:public"],
++)
++
++alias(
++    name = "prepared_packages",
++    actual = select({prepared_package_targets}, no_match_error = NO_MATCH_ERROR),
++    visibility = ["//visibility:public"],
++)
++
+ alias(
+     name = "control",
+     actual = select({control_targets}, no_match_error = NO_MATCH_ERROR),
+@@ -262,6 +284,12 @@ Please unify the versions manually, or use separate `apt.install` calls (with di
+                     data_targets = '"@%s//:data"' % payload_repo,
+                     raw_data_targets = '"@%s//:raw_data"' % payload_repo,
+                     raw_deps = package_deps_for_architecture(packages, package, architecture, "raw_data", repo_prefix = rctx.attr.repo_prefix, shared_archives = rctx.attr.shared_archives),
++                    prepared_data = '"@%s//:payload"' % deb_payload_name(package["sha256"]),
++                    prepared_deps = [
++                        "//%s/%s:prepared_data" % (packages[dep_key]["name"], architecture)
++                        for dep_key in package["depends_on"]
++                        if packages[dep_key]["architecture"] in [architecture, "all"]
++                    ],
+                     deb_targets = '"@%s//:deb"' % payload_repo,
+                     control_targets = '"@%s//:control"' % payload_repo,
+                     src = '"@%s//:data"' % payload_repo,
+@@ -356,6 +384,14 @@ Please unify the versions manually, or use separate `apt.install` calls (with di
+                     "//:linux_%s" % architecture: ["//%s/%s:raw_packages" % (package_name, architecture)]
+                     for architecture in architectures
+                 }),
++                prepared_data_targets = starlark_codegen_utils.to_dict_attr({
++                    "//:linux_%s" % arch: "//%s/%s:prepared_data" % (package_name, arch)
++                    for arch in architectures
++                }),
++                prepared_package_targets = starlark_codegen_utils.to_dict_attr({
++                    "//:linux_%s" % arch: "//%s/%s:prepared_packages" % (package_name, arch)
++                    for arch in architectures
++                }),
+                 pkgconfig_targets = starlark_codegen_utils.to_dict_attr({
+                     "//:linux_%s" % architecture: "//%s/%s:pkgconfig" % (package_name, architecture)
+                     for architecture in architectures
