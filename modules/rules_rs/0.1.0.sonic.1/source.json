@@ -1,0 +1,11 @@
+{
+  "integrity": "sha256-/DX6AkzHILWsJWGEAzxiKd6tp86o791ioHSltSz5hec=",
+  "strip_prefix": "rules_rs-0.1.0",
+  "url": "https://github.com/hermeticbuild/rules_rs/releases/download/v0.1.0/rules_rs-v0.1.0.tar.gz",
+  "patches": {
+    "0001-bcr-module-version.patch": "sha256-PTgNVvdmEdKlQ6LFT94+BqhgbaP/gkU+cABxfriNubY=",
+    "0002-sonic-module-version.patch": "sha256-kPR7dX5akMnX3qSTy2XmrTbvWegEpjTBDZeNSkC526Q=",
+    "0003-path-dependency-workspace-inheritance.patch": "sha256-0yz+6/tl1F5UDrA/bpD/iualLtMNudsINjD1pW2x+j4="
+  },
+  "patch_strip": 1
+}

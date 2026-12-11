@@ -1,0 +1,72 @@
+diff --git a/rs/extensions.bzl b/rs/extensions.bzl
+index 97e2108..b2e3536 100644
+--- a/rs/extensions.bzl
++++ b/rs/extensions.bzl
+@@ -26,7 +26,7 @@ load("//rs/private:lint_flags.bzl", "cargo_toml_lint_flags", "workspace_cargo_to
+ load("//rs/private:registry_config_repository.bzl", "registry_config_repository")
+ load("//rs/private:registry_utils.bzl", "CRATES_IO_REGISTRY", "registry_config_repo_name", "resolve_registry_source")
+ load("//rs/private:repository_utils.bzl", "render_select")
+-load("//rs/private:toml2json.bzl", "run_toml2json")
++load("//rs/private:toml2json.bzl", "path_dep_workspace_cargo_toml", "run_toml2json")
+ load("//rs/private:visibility.bzl", "visibility_with_internal_access")
+ 
+ def _spoke_repo(hub_name, name, version):
+@@ -242,7 +242,7 @@ def _generate_hub_and_spokes(
+             mctx.watch(mctx.path(cargo_toml_path))
+             annotation = annotation_for(annotations, name, package["version"], hub_name)
+             cargo_toml_json = run_toml2json(mctx, cargo_toml_path)
+-            fact = cargo_toml_fact(cargo_toml_json, {})
++            fact = cargo_toml_fact(cargo_toml_json, path_dep_workspace_cargo_toml(mctx, package["local_path"]))
+ 
+             package["strip_prefix"] = fact.get("strip_prefix", "")
+         elif source.startswith("git+"):
+diff --git a/rs/private/crate_repository.bzl b/rs/private/crate_repository.bzl
+index a0c7267..962919f 100644
+--- a/rs/private/crate_repository.bzl
++++ b/rs/private/crate_repository.bzl
+@@ -2,8 +2,8 @@ load("@bazel_tools//tools/build_defs/repo:cache.bzl", "get_default_canonical_id"
+ load("@bazel_tools//tools/build_defs/repo:utils.bzl", "get_auth", "patch")
+ load(":cargo_credentials.bzl", "load_cargo_credentials", "registry_auth_headers")
+ load(":registry_utils.bzl", "registry_download_url_from_template")
+-load(":repository_utils.bzl", "cargo_build_file_values", "common_attrs", "package_version", "render_build_file_content")
+-load(":toml2json.bzl", "run_toml2json")
++load(":repository_utils.bzl", "cargo_build_file_values", "common_attrs", "inherit_workspace_package_fields", "package_version", "render_build_file_content")
++load(":toml2json.bzl", "path_dep_workspace_cargo_toml", "run_toml2json")
+ 
+ def _cargo_purl(package_name, version, qualifiers = {}):
+     purl = "pkg:cargo/{}@{}".format(package_name, version)
+@@ -94,6 +94,7 @@ def _local_crate_repository_impl(rctx):
+     patch(rctx)
+ 
+     cargo_toml = run_toml2json(rctx, "Cargo.toml")
++    cargo_toml = inherit_workspace_package_fields(cargo_toml, path_dep_workspace_cargo_toml(rctx, rctx.attr.path))
+ 
+     rctx.file("BUILD.bazel", _generate_build_file(rctx, cargo_toml))
+ 
+diff --git a/rs/private/toml2json.bzl b/rs/private/toml2json.bzl
+index 8081f5b..965977a 100644
+--- a/rs/private/toml2json.bzl
++++ b/rs/private/toml2json.bzl
+@@ -1,5 +1,22 @@
+ load("@bazel_lib//lib:repo_utils.bzl", "repo_utils")
+ 
++def path_dep_workspace_cargo_toml(ctx, package_dir):
++    """Returns the decoded Cargo.toml of the nearest workspace at or above package_dir, or {}.
++
++    A path dependency outside the root workspace inherits `*.workspace = true` from it, as in Cargo.
++    """
++    path = ctx.path(package_dir)
++    for _ in range(64):
++        cargo_toml = path.get_child("Cargo.toml")
++        if cargo_toml.exists:
++            cargo_toml_json = run_toml2json(ctx, cargo_toml)
++            if "workspace" in cargo_toml_json:
++                return cargo_toml_json
++        if not path.dirname:
++            break
++        path = path.dirname
++    return {}
++
+ def run_toml2json(ctx, toml_file):
+     toml2json = "@toml2json_%s//file:downloaded" % repo_utils.platform(ctx)
+ 
