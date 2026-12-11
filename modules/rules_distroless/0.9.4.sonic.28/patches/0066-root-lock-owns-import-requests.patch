@@ -1,0 +1,44 @@
+From: Brad House <bhouse@nexthop.ai>
+Subject: [PATCH] Check the root lock only against the root module's import requests
+
+A root module that selects its own lock for a namespace owns that lock.
+Dependencies that pass import_lock requests (for example
+@sonic_build_infra//apt:requests.json) describe their own lock, and their
+sources and requests documents are already checked only when no root lock
+is selected (_check_input_document). Their requests were still added to the
+set the root lock is checked against, so a root lock on a newer Debian
+snapshot failed whenever one of a dependency's exact pins moved.
+
+Read a dependency's import requests only when no root lock is selected,
+as its input documents already are.
+
+diff --git a/MODULE.bazel b/MODULE.bazel
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -2,3 +2,3 @@
+     name = "rules_distroless",
+-    version = "0.9.4.sonic.27",
++    version = "0.9.4.sonic.28",
+     compatibility_level = 1,
+diff --git a/apt/private/configuration.bzl b/apt/private/configuration.bzl
+--- a/apt/private/configuration.bzl
++++ b/apt/private/configuration.bzl
+@@ -75,12 +75,17 @@
+ def install_requests(mctx):
+     """Read and normalize all source-owned package requests in the module graph."""
+     requests = []
++
++    # A root lock answers for the root's requests. A dependency's import
++    # requests describe the dependency's own lock, whose inputs are likewise
++    # checked only when no root lock is selected.
++    root_lock = [module for module in mctx.modules if module.is_root and _active_imports(module)]
+     for module in mctx.modules:
+         requests.extend(module.tags.install)
+ 
+         # A root export reads the same reviewed central requests used by imports.
+         for tag in _active_imports(module):
+-            if tag.requests:
++            if tag.requests and (module.is_root or not root_lock):
+                 document = json.decode(mctx.read(tag.requests))
+                 for name, value in document["dependency_sets"].items():
+                     requests.append(struct(dependency_set = name, packages = value["packages"], suites = value.get("suites", []), include_transitive = value.get("include_transitive", True)))
