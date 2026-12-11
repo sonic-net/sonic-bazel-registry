@@ -1,0 +1,41 @@
+{
+  "architectures": [
+    "amd64",
+    "arm64"
+  ],
+  "consumer_deps": [
+    {
+      "name": "sonic-build-infra",
+      "version": "0.0.45-77ef625a4ddafc8cdc15f3cc6aee31eabac8a5de",
+      "repo_name": "sonic_build_infra"
+    },
+    {
+      "name": "rules_cc",
+      "version": "0.2.20"
+    },
+    {
+      "name": "rules_distroless",
+      "version": "0.9.4.sonic.26"
+    },
+    {
+      "name": "tar.bzl",
+      "version": "0.10.5.sonic.2"
+    }
+  ],
+  "platforms": {
+    "amd64": "@sonic_build_infra//platforms:x86_64_trixie",
+    "arm64": "@sonic_build_infra//platforms:aarch64_trixie"
+  },
+  "build_targets": [
+    "@sonic-fib//:libnexthopgroup.so.0",
+    "@sonic-fib//:runtime",
+    "@sonic-fib//:runtime.debug_symbols",
+    "@sonic-fib//:development",
+    "@sonic-fib//:runtime_packages.json"
+  ],
+  "test_targets": [
+    "@sonic-fib//:tests",
+    "@sonic-fib//:public_c_api_test"
+  ],
+  "generated_module_overlay": true
+}

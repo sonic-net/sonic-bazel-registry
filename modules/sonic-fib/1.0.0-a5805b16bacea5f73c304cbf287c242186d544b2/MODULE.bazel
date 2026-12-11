@@ -1,0 +1,113 @@
+module(
+    name = "sonic-fib",
+    version = "1.0.0-a5805b16bacea5f73c304cbf287c242186d544b2",
+    bazel_compatibility = [
+        ">=8.5.1",
+        "<=8.5.1",
+    ],
+)
+
+bazel_dep(name = "googletest", version = "1.16.0")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.20")
+bazel_dep(name = "rules_distroless", version = "0.9.4.sonic.26")
+bazel_dep(name = "rules_gzip", version = "1.0.0")
+bazel_dep(name = "rules_python", version = "1.9.0.sonic.2")
+bazel_dep(
+    name = "sonic-build-infra",
+    version = "0.0.45-77ef625a4ddafc8cdc15f3cc6aee31eabac8a5de",
+    repo_name = "sonic_build_infra",
+)
+bazel_dep(name = "tar.bzl", version = "0.10.5.sonic.2")
+
+# These pins apply only when this module is the consuming root.
+single_version_override(
+    module_name = "rules_cc",
+    version = "0.2.20",
+)
+single_version_override(
+    module_name = "rules_distroless",
+    version = "0.9.4.sonic.26",
+)
+single_version_override(
+    module_name = "sonic-build-infra",
+    version = "0.0.45-77ef625a4ddafc8cdc15f3cc6aee31eabac8a5de",
+)
+single_version_override(
+    module_name = "tar.bzl",
+    version = "0.10.5.sonic.2",
+)
+
+gcc = use_extension("@sonic_build_infra//toolchains/gcc:extensions.bzl", "gcc")
+use_repo(gcc, "gcc_toolchains")
+register_toolchains("@gcc_toolchains//:all")
+
+register_toolchains("@sonic_build_infra//tools/gzip:toolchain")
+
+toolchains = use_extension("@tar.bzl//tar:extensions.bzl", "toolchains")
+use_repo(toolchains, "bsd_tar_toolchains")
+register_toolchains("@bsd_tar_toolchains//:all")
+
+apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")
+apt.install(
+    dependency_set = "fib_deps",
+    packages = ["libc6", "libstdc++6", "libgcc-s1", "nlohmann-json3-dev"],
+    suites = ["trixie", "trixie-updates", "trixie-security"],
+)
+use_repo(apt, "fib_deps")
+
+# Keep equal-version Bookworm and Trixie package identities isolated.
+apt_bookworm = use_extension("@sonic_build_infra//toolchains/bookworm:apt.bzl", "apt")
+apt_bookworm.sources_list(
+    architectures = ["amd64", "arm64"],
+    components = ["main"],
+    suites = ["bookworm", "bookworm-updates"],
+    uris = ["https://snapshot.debian.org/archive/debian/20260727T143429Z"],
+)
+apt_bookworm.sources_list(
+    architectures = ["amd64", "arm64"],
+    components = ["main"],
+    suites = ["bookworm-security"],
+    uris = ["https://snapshot.debian.org/archive/debian-security/20260726T121236Z"],
+)
+apt_bookworm.install(
+    dependency_set = "fib_bookworm_deps",
+    packages = ["libc6", "libstdc++6", "libgcc-s1", "nlohmann-json3-dev"],
+    suites = ["bookworm", "bookworm-updates", "bookworm-security"],
+)
+use_repo(apt_bookworm, "fib_bookworm_deps")
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "nexthopgroup_markupsafe",
+    build_file_content = """
+load("@rules_python//python:defs.bzl", "py_library")
+py_library(
+    name = "markupsafe",
+    srcs = glob(["src/markupsafe/**/*.py"]),
+    imports = ["src"],
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "722695808f4b6457b320fdc131280796bdceb04ab50fe1795cd540799ebe1698",
+    strip_prefix = "markupsafe-3.0.3",
+    urls = ["https://files.pythonhosted.org/packages/7e/99/7690b6d4034fffd95959cbe0c02de8deb3098cc577c67bb6a24fe5d7caa7/markupsafe-3.0.3.tar.gz"],
+)
+
+http_archive(
+    name = "nexthopgroup_jinja2",
+    build_file_content = """
+load("@rules_python//python:defs.bzl", "py_library")
+py_library(
+    name = "jinja2",
+    srcs = glob(["src/jinja2/**/*.py"]),
+    imports = ["src"],
+    deps = ["@nexthopgroup_markupsafe//:markupsafe"],
+    visibility = ["//visibility:public"],
+)
+""",
+    sha256 = "0137fb05990d35f1275a587e9aee6d56da821fc83491a0fb838183be43f66d6d",
+    strip_prefix = "jinja2-3.1.6",
+    urls = ["https://files.pythonhosted.org/packages/df/bf/f7da0350254c0ed7c72f3e33cef02e048281fec7ecec5f032d4aac52226b/jinja2-3.1.6.tar.gz"],
+)

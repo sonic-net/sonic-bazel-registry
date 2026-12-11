@@ -1,0 +1,40 @@
+diff --git a/BUILD.bazel b/BUILD.bazel
+index 21ff1a75d..659f77c7e 100644
+--- a/BUILD.bazel
++++ b/BUILD.bazel
+@@ -8,6 +8,8 @@ load("@sonic_build_infra//oci:runtime_packages.bzl", "runtime_packages")
+ 
+ package(default_visibility = ["//visibility:public"])
+ 
++exports_files(["MODULE.bazel"])
++
+ config_setting(name = "bookworm", constraint_values = ["@sonic_build_infra//platforms:bookworm"])
+ config_setting(name = "trixie_amd64", constraint_values = ["@sonic_build_infra//platforms:trixie", "@platforms//cpu:x86_64"])
+ config_setting(name = "trixie_arm64", constraint_values = ["@sonic_build_infra//platforms:trixie", "@platforms//cpu:aarch64"])
+@@ -30,7 +32,7 @@ py_binary(
+     name = "render_schema",
+     srcs = ["scripts/render_schema.py"],
+     main = "scripts/render_schema.py",
+-    deps = ["@config_engine_pip//jinja2"],
++    deps = ["@nexthopgroup_jinja2//:jinja2"],
+ )
+ 
+ [
+@@ -38,7 +40,7 @@ py_binary(
+         name = "generate_" + mode,
+         srcs = ["schema/NextHopGroupFull.json"] + glob(["templates/*.j2"]),
+         outs = ["src/" + output],
+-        cmd = 'template=$(location templates/nexthopgroupfull.h.j2); $(execpath :render_schema) $(location schema/NextHopGroupFull.json) "$${template%/*}" $@ ' + mode,
++        cmd = 'template=$(location templates/nexthopgroupfull.h.j2); PYTHONHASHSEED=0 $(execpath :render_schema) $(location schema/NextHopGroupFull.json) "$${template%/*}" $@ ' + mode,
+         tools = [":render_schema"],
+     )
+     for mode, output in [
+@@ -146,7 +148,7 @@ runtime_packages(
+     name = "runtime_packages.json",
+     control = "debian/control",
+     changelog = "debian/changelog",
+-    module_name = "sonic-buildimage",
++    module_name = "sonic-fib",
+     packages = {"libnexthopgroup": ":runtime"},
+     required_paths = {"libnexthopgroup": ["usr/lib/{multiarch}/libnexthopgroup.so.0.0.0"]},
+ )

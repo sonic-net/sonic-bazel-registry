@@ -1,0 +1,12 @@
+{
+  "url": "https://github.com/sonic-net/sonic-buildimage/archive/a5805b16bacea5f73c304cbf287c242186d544b2.tar.gz",
+  "strip_prefix": "sonic-buildimage-a5805b16bacea5f73c304cbf287c242186d544b2/src/libraries/sonic-fib",
+  "integrity": "sha256-YU1WUTNU/ytQGRSvAJpXnsys8s2VaMdzndINY46OEcA=",
+  "patches": {
+    "0001-standalone-module-build.patch": "sha256-N8on2GVzG+zim8Qhz5EhRiAfQunMWhZjYcxo2jvSfOk="
+  },
+  "patch_strip": 1,
+  "overlay": {
+    "MODULE.bazel": "sha256-8wXHlu4vt76o51Q2ofDMDO1XziiC7pdi6H1lwNd63MA="
+  }
+}
