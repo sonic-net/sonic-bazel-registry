@@ -24,5 +24,9 @@
     "@sonic-mgmt-common//dist:bindings_repro_test",
     "@sonic-mgmt-common//tools/pyang:discovery_test"
   ],
-  "integration_test_module": "tests/consumer"
+  "integration_test_module": "tests/consumer",
+  "host_platforms": {
+    "amd64": "@sonic_build_infra//platforms:x86_64_trixie",
+    "arm64": "@sonic_build_infra//platforms:aarch64_trixie"
+  }
 }
