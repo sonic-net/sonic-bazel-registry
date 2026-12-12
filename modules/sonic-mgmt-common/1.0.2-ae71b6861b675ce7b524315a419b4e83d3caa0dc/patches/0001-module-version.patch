@@ -1,0 +1,10 @@
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -1,6 +1,6 @@
+ module(
+     name = "sonic-mgmt-common",
+-    version = "1.0.2",
++    version = "1.0.2-ae71b6861b675ce7b524315a419b4e83d3caa0dc",
+     bazel_compatibility = [
+         ">=8.5.1",
+         "<=8.5.1",

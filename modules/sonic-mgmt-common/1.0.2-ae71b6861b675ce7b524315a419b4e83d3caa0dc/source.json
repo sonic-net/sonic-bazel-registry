@@ -1,0 +1,9 @@
+{
+  "url": "https://github.com/sonic-net/sonic-mgmt-common/archive/ae71b6861b675ce7b524315a419b4e83d3caa0dc.tar.gz",
+  "strip_prefix": "sonic-mgmt-common-ae71b6861b675ce7b524315a419b4e83d3caa0dc",
+  "integrity": "sha256-IJI1n+RmWqoHMGgxrThte90Y7zqIf75D0D19/R4z/cs=",
+  "patches": {
+    "0001-module-version.patch": "sha256-BG7olpokofDaNJWxB06gSzrdYIuC5VydQoUIGQ/zHqs="
+  },
+  "patch_strip": 1
+}
