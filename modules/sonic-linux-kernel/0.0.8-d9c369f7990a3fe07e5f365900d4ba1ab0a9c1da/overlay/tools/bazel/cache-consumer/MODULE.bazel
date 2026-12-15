@@ -1,0 +1,6 @@
+# Keep this small external-consumer graph aligned with buildimage's
+# tools/bazel/kernel/MODULE.bazel so both execute the same kernel action.
+module(name = "sonic-kernel-cache-consumer")
+
+bazel_dep(name = "sonic-linux-kernel", version = "0.0.8-d9c369f7990a3fe07e5f365900d4ba1ab0a9c1da", repo_name = "sonic_linux_kernel")
+bazel_dep(name = "sonic-build-infra", version = "0.0.46-be56281eb6c0a868f663ca0167e12c95d014e108", repo_name = "sonic_build_infra")
