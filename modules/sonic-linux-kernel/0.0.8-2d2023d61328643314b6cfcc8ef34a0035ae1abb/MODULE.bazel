@@ -1,6 +1,6 @@
 module(
     name = "sonic-linux-kernel",
-    version = "0.0.8-d9c369f7990a3fe07e5f365900d4ba1ab0a9c1da",
+    version = "0.0.8-2d2023d61328643314b6cfcc8ef34a0035ae1abb",
 )
 
 bazel_dep(name = "platforms", version = "1.1.0")
