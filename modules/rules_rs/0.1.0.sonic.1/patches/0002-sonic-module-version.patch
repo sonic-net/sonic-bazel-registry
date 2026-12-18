@@ -1,0 +1,11 @@
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -1,7 +1,7 @@
+ module(
+     name = "rules_rs",
+     bazel_compatibility = [">=8.5.0"],
+-    version = "0.1.0",
++    version = "0.1.0.sonic.1",
+ )
+ 
+ ########### BECOME THE RULES_RUST FACADE ################
