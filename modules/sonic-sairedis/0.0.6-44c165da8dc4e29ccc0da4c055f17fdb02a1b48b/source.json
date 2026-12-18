@@ -1,0 +1,9 @@
+{
+  "url": "https://github.com/sonic-net/sonic-sairedis/archive/44c165da8dc4e29ccc0da4c055f17fdb02a1b48b.tar.gz",
+  "strip_prefix": "sonic-sairedis-44c165da8dc4e29ccc0da4c055f17fdb02a1b48b",
+  "integrity": "sha256-k8gyApLcxKB+F6JCvOLTcip7DrQcqIbL0bg0AdX5llQ=",
+  "patches": {
+    "0001-module-version.patch": "sha256-LKoKPFZkF2qcPLChOtpFk4bozrERTqmIZiy8cR+ROLo="
+  },
+  "patch_strip": 1
+}

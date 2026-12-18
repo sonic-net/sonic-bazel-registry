@@ -1,0 +1,29 @@
+From: Darius Grassi <darius@nexthop.ai>
+Subject: [PATCH] Register the merged sonic-sairedis source commit
+
+Qualify the exact merged source module identity. Preserve all dependency
+declarations from the source owner.
+Retain the published explicit reproducible gzip toolchain registration.
+
+Source commit: 44c165da8dc4e29ccc0da4c055f17fdb02a1b48b
+Scope: downstream registry integration; not an upstream bug fix.
+
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -1,7 +1,7 @@
+ # Keep bazel_compatibility in sync with sonic-buildimage's .bazelversion.
+ module(
+     name = "sonic-sairedis",
+-    version = "0.0.6",
++    version = "0.0.6-44c165da8dc4e29ccc0da4c055f17fdb02a1b48b",
+     bazel_compatibility = [
+         ">=8.5.1",
+         "<=8.5.1",
+@@ -42,6 +42,7 @@
+ use_repo(gcc, "gcc_toolchains")
+ 
+ register_toolchains("@gcc_toolchains//:all")
++register_toolchains("@sonic_build_infra//tools/gzip:toolchain")
+ 
+ # Native libraries and headers use the shared, pinned Trixie dependency set.
+ apt = use_extension("@rules_distroless//apt:extensions.bzl", "apt")

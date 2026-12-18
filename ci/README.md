@@ -930,7 +930,9 @@ P4C and DASH use `--jobs=3` for builds and tests on both architectures. Parallel
 P4 frontend compilations, including DASH's host compiler, exhausted the large
 runners during native AMD64 and ARM64 cross validation. SWSS uses two jobs
 on AMD64 and one on ARM64. Two concurrent ARM64 actions compiling orchagent
-exhausted the 6 GiB runner and killed the Bazel server. Other modules retain
+exhausted the 6 GiB runner and killed the Bazel server. Sairedis uses two jobs
+on both architectures. Six concurrent actions that included the syncd
+`FlexCounter.cpp` compilation exhausted the 6 GiB runner. Other modules retain
 Bazel's default job count. CI keeps
 the default CPU budget for all modules.
 Build rules own action resource declarations and any internal tool parallelism.
