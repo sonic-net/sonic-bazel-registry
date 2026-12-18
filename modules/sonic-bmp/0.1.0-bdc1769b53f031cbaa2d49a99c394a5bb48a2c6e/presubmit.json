@@ -1,0 +1,67 @@
+{
+  "architectures": [
+    "amd64"
+  ],
+  "consumer_deps": [
+    {
+      "name": "sonic-build-infra",
+      "version": "0.0.45-77ef625a4ddafc8cdc15f3cc6aee31eabac8a5de",
+      "repo_name": "sonic_build_infra"
+    },
+    {
+      "name": "tar.bzl",
+      "version": "0.10.5.sonic.2"
+    },
+    {
+      "name": "rules_cc",
+      "version": "0.2.20"
+    },
+    {
+      "name": "rules_go",
+      "version": "0.65.0.sonic.2"
+    },
+    {
+      "name": "libnl3",
+      "version": "3.7.0.sonic.10"
+    },
+    {
+      "name": "libyang",
+      "version": "3.12.2.sonic.9"
+    },
+    {
+      "name": "libyang-python",
+      "version": "3.1.0.sonic.7"
+    },
+    {
+      "name": "sonic-rust-deps",
+      "version": "0.0.5-4064a814e8530300a7acbad4a9aff0621e2fb98e"
+    },
+    {
+      "name": "sonic-yang-models",
+      "version": "1.0.1-dd732f9512a84966487951250adae8e3e5c9943e"
+    },
+    {
+      "name": "rules_rs",
+      "version": "0.1.0"
+    }
+  ],
+  "platforms": {
+    "amd64": "@sonic_build_infra//platforms:x86_64_trixie"
+  },
+  "host_platforms": {
+    "amd64": "@sonic_build_infra//platforms:x86_64_trixie"
+  },
+  "build_targets": [
+    "@sonic-bmp//:runtime",
+    "@sonic-bmp//:runtime.debug_symbols",
+    "@sonic-bmp//:runtime_packages.json"
+  ],
+  "test_targets": [
+    "@sonic-bmp//:install_test",
+    "@sonic-bmp//:bmp_parser_test"
+  ],
+  "rust_toolchain": {
+    "version": "1.90.0",
+    "bindgen": true
+  }
+}
