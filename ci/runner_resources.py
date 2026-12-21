@@ -119,7 +119,7 @@ def run(output: Path, command: list[str], module: str | None = None,
     receipt = {**limits, "action_memory_mb": budget, "jvm_heap_mb": 2048,
                "memory_before": memory_usage(cgroup)}
     # The largest P4C, syncd and orchagent compilations exceed Bazel's memory estimates.
-    jobs = {"p4c": 3, "sonic-dash": 3, "sonic-sairedis": 2}.get(module)
+    jobs = {"p4c": 3, "sonic-dash": 3, "sonic-sairedis": 1}.get(module)
     if module == "sonic-swss":
         jobs = 1 if architecture == "arm64" else 2
     if module == "p4lang-pi" and architecture == "arm64":
