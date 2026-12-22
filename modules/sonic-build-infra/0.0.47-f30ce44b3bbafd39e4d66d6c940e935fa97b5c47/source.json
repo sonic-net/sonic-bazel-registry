@@ -1,0 +1,19 @@
+{
+  "url": "https://github.com/sonic-net/sonic-build-infra/archive/f30ce44b3bbafd39e4d66d6c940e935fa97b5c47.tar.gz",
+  "strip_prefix": "sonic-build-infra-f30ce44b3bbafd39e4d66d6c940e935fa97b5c47",
+  "integrity": "sha256-EqMe6pB3iXcUTivLPYkhjRB85MtiSLx5vA5GwEtB49o=",
+  "patches": {
+    "0001-bump-version.patch": "sha256-ooZPCW/bahDPzFuoC4bI/55a7Vm5/CZ/8LDn7A4RHCY=",
+    "0002-registry-cross-test-visibility.patch": "sha256-MQu0xStDf3Yi328Jc+e0JC6VVmH07I8Wok1dfNxwp6Q=",
+    "0003-use-official-wpa-manuals.patch": "sha256-Pxj19Hjhmmbl6ZwWIDhhf4yxt9wPwWsOELRc6b4zINM=",
+    "0004-select-official-rules-go.patch": "sha256-1MjcKlWISDN0V+YsuKnhfLjhauhZ14nxEdZiieXUrBw=",
+    "0005-select-official-apt-tools.patch": "sha256-dhZGLjbpGPpyNzO5Id040m91PWt7LKVNkFlIQKoEkCM="
+  },
+  "patch_strip": 1,
+  "overlay": {
+    "registry_ci/BUILD.bazel": "sha256-+pSIFOhFKsrg6EVuBSQfKGTLadj9jacCo0T3mXlbFvs=",
+    "registry_ci/kernel_tools_test.py": "sha256-Sc7uPv4ZgJxcUx1YjULES+OsclNgC6sh7NMGP9H5fqQ=",
+    "registry_ci/prefix_map.c": "sha256-2fTAaKxgA4m3vf/VQwcRc63QjZgq0m/ZbrhPEtVNmzI=",
+    "registry_ci/prefix_map_test.py": "sha256-tL/W5IwYk52E4XKgWZ8alih011f2qfKX5u8UGtY35ec="
+  }
+}
