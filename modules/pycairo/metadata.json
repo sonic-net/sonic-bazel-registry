@@ -5,7 +5,8 @@
     "https://pypi.org/project/pycairo/"
   ],
   "versions": [
-    "1.26.1.sonic.2"
+    "1.26.1.sonic.2",
+    "1.29.2.sonic.1"
   ],
   "yanked_versions": {}
 }

@@ -1,0 +1,12 @@
+{
+  "url": "https://files.pythonhosted.org/packages/bb/5e/19ab2572981a996ce96b853a189d2dcced40506b67d9555a7568457abcf2/pycairo-1.29.2.tar.gz",
+  "integrity": "sha256-Pmn/90/mT1ui36MfZ8a98mQTNCV0BHQ30qxSDTXppIk=",
+  "strip_prefix": "pycairo-1.29.2",
+  "overlay": {
+    "BUILD.bazel": "sha256-FOo411h550thA59b02lo1eWudJLP4UMWe85kwb7VI/Y=",
+    "MODULE.bazel": "sha256-jZB8dZp+dBqqjfpPZ5bhL50uIKS+5/kzeNQVOOijkWw=",
+    "installed_test.py": "sha256-mi11n4dZI2DDrv4/oD2v4IhJvFw4BGM2bQO6oYMN3EA=",
+    "requirements.in": "sha256-eUTcYBlGXeqiW7/7skrgp8ZVmL8wIaAmQXZ8GJ0x1+c=",
+    "requirements_lock.txt": "sha256-/fQrdjgGKLxAFUox+x++VYmprQ1ddaRr4SeZIa4HhbA="
+  }
+}
