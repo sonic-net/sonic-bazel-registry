@@ -1,0 +1,16 @@
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
+
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+])
+
+# `member` is a path dependency in another Cargo workspace and inherits its
+# version, edition and `cfg-if` dependency from that workspace.
+rust_test(
+    name = "consumer_test",
+    size = "small",
+    srcs = ["consumer_test.rs"],
+    edition = "2021",
+    deps = ["@consumer_crates//:member"],
+)
