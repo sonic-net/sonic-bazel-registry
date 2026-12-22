@@ -12,7 +12,8 @@
   ],
   "versions": [
     "1.31.0.sonic.2",
-    "1.31.0.sonic.3"
+    "1.31.0.sonic.3",
+    "1.31.0.sonic.4"
   ],
   "yanked_versions": {}
 }
