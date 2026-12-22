@@ -98,7 +98,7 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: python3 ci/p4_obs_sources.py "$MODULE" "$VERSION" "$RUNNER_TEMP/p4-sources"
       - id: upload
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: p4-source-archives-${{ inputs.module }}-${{ inputs.version }}-${{ inputs.architecture }}
           path: ${{ runner.temp }}/p4-sources/
@@ -167,7 +167,7 @@ jobs:
           persist-credentials: false
       - name: Restore official P4 source archives
         if: needs.p4_sources.outputs.artifact_id != ''
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.p4_sources.outputs.artifact_id }}
           path: ${{ runner.temp }}/p4-sources
@@ -186,7 +186,7 @@ jobs:
         id: http_audit_download
         if: ${{ inputs.http_audit_artifact_id != '' && contains(fromJSON(inputs.runner), 'self-hosted') && (contains(fromJSON(inputs.runner), 'debian-trixie-container') || contains(fromJSON(inputs.runner), 'debian-trixie-container-large')) && github.actor != 'dependabot[bot]' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ inputs.http_audit_artifact_id }}
           path: ${{ runner.temp }}/debian-http-audit
@@ -418,7 +418,7 @@ jobs:
           fi
       - name: Retain module validation results
         if: always() && steps.archive.outcome == 'success'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: registry-ci-${{ inputs.module }}-${{ inputs.version }}-${{ inputs.architecture }}
           path: ${{ runner.temp }}/registry-ci-evidence.tar
