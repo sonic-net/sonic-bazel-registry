@@ -338,9 +338,9 @@ class SelectionTests(FixtureTestCase):
         jobs = registry_ci.plan(self.root, None, head, latest_versions=True, published=head)["include"]
         self.assertEqual({(job["module"], job["version"], job["architecture"], tuple(job["runner"]))
                           for job in jobs}, {
-            ("alpha", "2.0.0", "amd64", ("self-hosted", "Linux", "X64", "debian-trixie-container")),
-            ("alpha", "2.0.0", "arm64", ("self-hosted", "Linux", "X64", "debian-trixie-container")),
-            ("beta", "1.0.0", "amd64", ("self-hosted", "Linux", "X64", "debian-trixie-container")),
+            ("alpha", "2.0.0", "amd64", ("ubuntu-24.04",)),
+            ("alpha", "2.0.0", "arm64", ("ubuntu-24.04-arm",)),
+            ("beta", "1.0.0", "amd64", ("ubuntu-24.04",)),
         })
 
     def test_latest_compares_release_and_sonic_patch_numbers_numerically(self) -> None:
@@ -2243,7 +2243,7 @@ class Arm64RoutingTests(FixtureTestCase):
         config["platforms"] = {arch: f"@{module}//:{arch}" for arch in architectures}
         write_json(path, config)
 
-    def test_existing_and_new_arm64_targets_cross_build_on_pr_push_and_dispatch(self):
+    def test_existing_and_new_targets_build_natively_on_pr_push_and_dispatch(self):
         self.arm_entry("alpha", "1.0.0")
         base = self.commit("publish original contract")
         self.arm_entry("alpha", "2.0.0")
@@ -2262,36 +2262,19 @@ class Arm64RoutingTests(FixtureTestCase):
                 rows = registry_ci.plan(self.root, plan_base, head, published=base, **options)["include"]
                 self.assertCountEqual([(row["module"], row["version"], row["architecture"]) for row in rows], expected)
                 for row in rows:
-                    self.assertEqual(row["execution_architecture"], "amd64", row)
-                    self.assertEqual(row["runner"], registry_ci.RUNNERS["amd64"], row)
-                    self.assertEqual(row["cross_compile"], row["architecture"] == "arm64", row)
+                    self.assertEqual(row["execution_architecture"], row["architecture"], row)
+                    self.assertEqual(row["runner"], registry_ci.RUNNERS[row["architecture"]], row)
+                    self.assertIs(row["cross_compile"], False, row)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
-    def test_p4_profile_applies_to_native_and_cross_jobs(self):
-        p4_modules = ("p4c", "p4lang-bmv2", "sonic-dash", "sonic-pins")
-        for module in (*p4_modules, "alpha"):
-            self.arm_entry(module, "1.0.0")
-        head = self.commit("register native and cross jobs")
-        large = ["self-hosted", "Linux", "X64", "debian-trixie-container-large"]
-        for profile in ("large", "standard"):
-            rows = registry_ci.plan(self.root, None, head, all_versions=True, published=head,
-                                    p4_runner_profile=profile)["include"]
-            self.assertEqual(len(rows), 10)
-            for row in rows:
-                expected = large if profile == "large" and row["module"] in p4_modules else registry_ci.RUNNERS["amd64"]
-                self.assertEqual(row["runner"], expected, row)
-                self.assertEqual(row["cross_compile"], row["architecture"] == "arm64", row)
-                self.assertEqual(row["execution_architecture"], "amd64", row)
-        with self.assertRaisesRegex(registry_ci.RegistryError, "P4 runner profile"):
-            registry_ci.plan(self.root, None, head, all_versions=True, published=head, p4_runner_profile="other")
-
-    def test_collector_uses_large_amd64_capacity_independently_of_p4(self):
-        for profile in ("large", "standard"):
-            with self.subTest(profile=profile):
-                self.assertEqual(registry_ci.module_runner("otelcol-contrib", "amd64", profile),
-                                 ["self-hosted", "Linux", "X64", "debian-trixie-container-large"])
-                self.assertEqual(registry_ci.module_runner("otelcol-contrib", "arm64", profile),
-                                 registry_ci.RUNNERS["arm64"])
+    def test_cross_built_modules_build_arm64_on_the_amd64_runner(self):
+        self.arm_entry("sonic-fips", "1.0.0")
+        head = self.commit("add a cross-built module")
+        rows = registry_ci.plan(self.root, None, head, published=head, latest_versions=True)["include"]
+        routes = {row["architecture"]: (row["execution_architecture"], row["cross_compile"], row["runner"])
+                  for row in rows if row["module"] == "sonic-fips"}
+        self.assertEqual(routes, {"amd64": ("amd64", False, registry_ci.RUNNERS["amd64"]),
+                                  "arm64": ("amd64", True, registry_ci.RUNNERS["amd64"])})
 
     def test_bmv2_cross_package_inspection_gets_a_longer_moderate_timeout(self):
         for module, cross, flags, expected in (
@@ -2331,7 +2314,7 @@ class WorkflowMatrixTests(unittest.TestCase):
     def setUp(self):
         self.workflow = (registry_ci.ROOT / ".github/workflows/registry-ci.yml").read_text()
 
-    def test_plan_preserves_native_amd64_and_cross_arm64_and_rejects_other_routes(self):
+    def test_plan_preserves_supported_routes_and_rejects_others(self):
         script = self.workflow.split("          python3 - <<'PY'\n", 1)[1].split("\n          PY", 1)[0]
         script = "\n".join(line[10:] for line in script.splitlines())
         amd = {"module": "alpha", "version": "1.0.0", "architecture": "amd64",
@@ -2339,18 +2322,17 @@ class WorkflowMatrixTests(unittest.TestCase):
                "runner": registry_ci.RUNNERS["amd64"]}
         arm = {**amd, "architecture": "arm64", "execution_architecture": "arm64", "runner": registry_ci.RUNNERS["arm64"]}
         second_amd = {**amd, "module": "beta"}
-        large = {**amd, "module": "sonic-dash", "runner": ["self-hosted", "Linux", "X64", "debian-trixie-container-large"]}
-        pins_large = {**amd, "module": "sonic-pins", "runner": ["self-hosted", "Linux", "X64", "debian-trixie-container-large"]}
+        self_hosted = {**amd, "runner": ["self-hosted", "Linux", "X64", "debian-trixie-container"]}
         cross = {**second_amd, "architecture": "arm64", "cross_compile": True}
-        cases = [([], True), ([amd], True), ([arm], False),
-                               ([amd, second_amd, cross, large, pins_large], True), ([cross], True),
-                               ([{**large, "module": "beta"}], False), ([{**amd, "module": "sonic-dash"}], False),
-                               ([{**amd, "module": "sonic-pins"}], False),
+        supported_cross = {**cross, "module": "sonic-fips"}
+        cases = [([], True), ([amd], True), ([arm], True), ([amd, second_amd, arm], True),
+                               ([supported_cross], True), ([{**arm, "module": "sonic-fips"}], False),
+                               ([cross], False), ([self_hosted], False),
                                ([{**arm, "architecture": "armhf"}], False),
                                ([{**arm, "cross_compile": True}], False),
-                               ([{**cross, "cross_compile": "true"}], False),
-                               ([{**cross, "runner": registry_ci.RUNNERS["arm64"]}], False),
-                               ([{**amd, "cross_compile": True}], False), ([cross, cross], False)]
+                               ([{**supported_cross, "cross_compile": "true"}], False),
+                               ([{**supported_cross, "runner": registry_ci.RUNNERS["arm64"]}], False),
+                               ([{**amd, "cross_compile": True}], False), ([arm, arm], False)]
         for size in (256, 257, 379, 512, 513):
             cases.append(([{**amd, "version": str(i)} for i in range(size)], size <= 512))
         for jobs, succeeds in cases:
@@ -2361,7 +2343,7 @@ class WorkflowMatrixTests(unittest.TestCase):
                 output = root / "outputs"
                 result = subprocess.run([sys.executable, "-I", "-S", "-c", script], cwd=root,
                     env={**os.environ, "EVENT_NAME": "workflow_dispatch", "GITHUB_OUTPUT": str(output),
-                         "P4_RUNNER_PROFILE": "large", "GITHUB_WORKSPACE": str(registry_ci.ROOT)},
+                         "GITHUB_WORKSPACE": str(registry_ci.ROOT)},
                     text=True, capture_output=True)
                 if not succeeds:
                     self.assertNotEqual(result.returncode, 0)
@@ -2413,17 +2395,21 @@ class WorkflowMatrixTests(unittest.TestCase):
         self.assertIn("HAS_JOBS: ${{ needs.plan.outputs.has_jobs }}", block)
         self.assertIn("OVERFLOW_RESULT: ${{ needs.modules_overflow.result }}", block)
         self.assertIn("HAS_OVERFLOW_JOBS: ${{ needs.plan.outputs.has_overflow_jobs }}", block)
-        base = {"PLAN_RESULT": "success", "UNIT_RESULT": "success", "CROSS_FIXTURE_RESULT": "success",
+        base = {"PLAN_RESULT": "success", "UNIT_RESULT": "success",
+                "CROSS_FIXTURE_REQUESTED": "false", "CROSS_FIXTURE_RESULT": "skipped",
                 "HAS_JOBS": "true", "MODULE_RESULT": "success", "HAS_OVERFLOW_JOBS": "false", "OVERFLOW_RESULT": "skipped"}
         cases = [(base, True), ({**base, "HAS_JOBS": "false", "MODULE_RESULT": "skipped"}, True),
                  ({**base, "HAS_OVERFLOW_JOBS": "true", "OVERFLOW_RESULT": "success"}, True)]
-        for flag, result in (("HAS_JOBS", "MODULE_RESULT"), ("HAS_OVERFLOW_JOBS", "OVERFLOW_RESULT")):
+        cases.append(({**base, "CROSS_FIXTURE_REQUESTED": "true", "CROSS_FIXTURE_RESULT": "success"}, True))
+        self.assertIn("CROSS_FIXTURE_REQUESTED: ${{ inputs.arm_cross_fixture || false }}", block)
+        for flag, result in (("HAS_JOBS", "MODULE_RESULT"), ("HAS_OVERFLOW_JOBS", "OVERFLOW_RESULT"),
+                             ("CROSS_FIXTURE_REQUESTED", "CROSS_FIXTURE_RESULT")):
             for has_jobs, expected in (("true", "success"), ("false", "skipped"), ("", None)):
                 for status in ("success", "failure", "cancelled", "skipped", ""):
                     if status != expected:
                         cases.append(({**base, flag: has_jobs, result: status}, False))
         self.assertIn("CROSS_FIXTURE_RESULT: ${{ needs.cross_fixture.result }}", block)
-        for prerequisite in ("PLAN_RESULT", "UNIT_RESULT", "CROSS_FIXTURE_RESULT"):
+        for prerequisite in ("PLAN_RESULT", "UNIT_RESULT"):
             for invalid in ("failure", "cancelled", "skipped", ""):
                 cases.append(({**base, prerequisite: invalid}, False))
         for environment, succeeds in cases:
@@ -2440,12 +2426,13 @@ class WorkflowMatrixTests(unittest.TestCase):
         self.assertIn("architecture: arm64", unit)
         self.assertIn("runner: [ubuntu-24.04-arm]", unit)
         self.assertIn("timeout-minutes: ${{ matrix.timeout_minutes }}", unit)
-        rows = re.findall(r"- architecture: (\w+)\n\s+timeout_minutes: (\d+)\n\s+runner: \[([^\]]+)\]\n"
+        rows = re.findall(r"- architecture: (\w+)\n\s+timeout_minutes: (\d+)\n(?:\s+#[^\n]*\n)*\s+runner: ([^\n]+)\n"
                           r"\s+machine: (\w+)\n\s+bazel_arch: (\w+)\n\s+bazel_sha: ([0-9a-f]+)", unit)
         self.assertEqual(rows, [
-            ("amd64", "45", "self-hosted, Linux, X64, debian-trixie-container", "x86_64", "x86_64",
+            ("amd64", "45", "${{ fromJSON(inputs.private_mirror_probe && "
+             "'[\"self-hosted\",\"Linux\",\"X64\",\"debian-trixie-container\"]' || '[\"ubuntu-24.04\"]') }}", "x86_64", "x86_64",
              "61d89402f0368e64b6c827be5de79d8e65382e8124c3cbb97325611a1851392e"),
-            ("arm64", "30", "ubuntu-24.04-arm", "aarch64", "arm64",
+            ("arm64", "30", "[ubuntu-24.04-arm]", "aarch64", "arm64",
              "b7f2a85595e8a87d54843bc656c1e379fd9b8c1b5f783dc41717c1d7eb7cc49f"),
         ])
         self.assertNotIn("REGISTRY_CI_TEST_ARM_EXECUTOR", unit)
@@ -2460,20 +2447,21 @@ class WorkflowMatrixTests(unittest.TestCase):
         self.assertNotIn("continue-on-error", cross.split("    steps:\n", 1)[0])
         suite = cross.split("      - name: Test the cross compiler and ARM runtime\n", 1)[1].split("      - ", 1)[0]
         self.assertNotIn("continue-on-error", suite)
-        for block in (unit, cross):
+        for block, condition in ((unit, ""), (cross, " && inputs.arm_cross_fixture")):
             self.assertIn("needs: plan", block)
-            self.assertIn("if: ${{ always() && !cancelled() }}", block)
+            self.assertIn("if: ${{ always() && !cancelled()" + condition + " }}", block)
 
     def test_native_unit_bazel_setup_uses_each_execution_architecture(self):
         unit = self.workflow.split("  unit:\n", 1)[1].split("  cross_fixture:\n", 1)[0]
         script = TestContainerTests.step(unit, "Install Bazel for real runner integration tests")
-        rows = re.findall(r"- architecture: (\w+)\n\s+timeout_minutes: \d+\n\s+runner: \[[^\]]+\]\n"
+        rows = re.findall(r"- architecture: (\w+)\n\s+timeout_minutes: \d+\n(?:\s+#[^\n]*\n)*\s+runner: [^\n]+\n"
                           r"\s+machine: (\w+)\n\s+bazel_arch: (\w+)\n\s+bazel_sha: ([0-9a-f]+)", unit)
         self.assertEqual([row[0] for row in rows], ["amd64", "arm64"])
-        for architecture, machine, bazel_arch, checksum in rows:
-            with self.subTest(architecture=architecture), tempfile.TemporaryDirectory() as temporary:
+        for (architecture, machine, bazel_arch, checksum), self_hosted in (
+                (rows[0], True), (rows[0], False), (rows[1], False)):
+            with self.subTest(architecture=architecture, self_hosted=self_hosted), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                environment = TestContainerTests.shell_environment(self, root, architecture, architecture, False)
+                environment = TestContainerTests.shell_environment(self, root, architecture, architecture, False, self_hosted)
                 environment.update(EXPECTED_MACHINE=machine, BAZEL_ARCH=bazel_arch, BAZEL_SHA=checksum,
                                    GITHUB_ENV=str(root / "github-env"))
                 chmod = root / "bin/chmod"
@@ -2483,16 +2471,16 @@ class WorkflowMatrixTests(unittest.TestCase):
                                         text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((root / "CHECKSUM_ARGS").read_text().splitlines(), ["--check", "--strict"])
-                binary = "/usr/local/lib/bazel-8.5.1" if architecture == "amd64" else environment["RUNNER_TEMP"] + "/bazel-8.5.1"
+                binary = "/usr/local/lib/bazel-8.5.1" if self_hosted else environment["RUNNER_TEMP"] + "/bazel-8.5.1"
                 self.assertEqual((root / "CHECKSUM_LOG").read_text().strip(), checksum + "  " + binary)
-                selected = "/usr/local/bin/bazel" if architecture == "amd64" else binary
+                selected = "/usr/local/bin/bazel" if self_hosted else binary
                 self.assertEqual((root / "github-env").read_text(), "REGISTRY_CI_TEST_BAZEL=" + selected + "\n")
-                if architecture == "amd64":
+                if self_hosted:
                     self.assertFalse((root / "CURL_LOG").exists())
                 else:
                     self.assertEqual((root / "CURL_LOG").read_text().splitlines(),
                                      ["--fail", "--location", "--retry", "3", "--output", binary,
-                                      "https://releases.bazel.build/8.5.1/release/bazel-8.5.1-linux-arm64"])
+                                      "https://releases.bazel.build/8.5.1/release/bazel-8.5.1-linux-" + bazel_arch])
                     self.assertEqual((Path(environment["RUNNER_TEMP"]) / "chmod-args").read_text().splitlines(), ["0755", binary])
                 bad = subprocess.run(["/bin/bash", "-c", script],
                                      env={**environment, "NATIVE_MACHINE": "unexpected"}, text=True, capture_output=True)
@@ -2523,7 +2511,7 @@ class TestContainerTests(unittest.TestCase):
         block = workflow.split("      - name: " + name + "\n", 1)[1].split("\n      - ", 1)[0]
         return "\n".join(line[10:] for line in block.split("        run: |\n", 1)[1].splitlines())
 
-    def shell_environment(self, root, architecture, execution, cross):
+    def shell_environment(self, root, architecture, execution, cross, self_hosted=True):
         commands = root / "bin"
         commands.mkdir()
         for name, body in {
@@ -2549,6 +2537,7 @@ class TestContainerTests(unittest.TestCase):
         environment = {**os.environ, "PATH": str(commands) + os.pathsep + os.environ["PATH"],
                        "CI_MODULE": "alpha", "CI_VERSION": "1.0.0", "CI_ARCHITECTURE": architecture,
                        "CI_EXECUTION_ARCHITECTURE": execution, "CI_CROSS_COMPILE": str(cross).lower(),
+                       "RUNNER_ENVIRONMENT": "self-hosted" if self_hosted else "github-hosted",
                        "NATIVE_MACHINE": "x86_64" if execution == "amd64" else "aarch64",
                        "SONIC_RUNNER_IMAGE_REFERENCE": "sonic-slave-runner@sha256:" + "c" * 64,
                        "ARM_TEST_EXECUTOR": str(executor), "TEST_CONTAINER_IMAGE": "unused",
@@ -2560,61 +2549,70 @@ class TestContainerTests(unittest.TestCase):
 
     def test_workflow_passes_native_and_cross_execution_inputs_without_changing_target(self):
         workflow = (registry_ci.ROOT / ".github/workflows/registry-module.yml").read_text()
-        expression = next(line.split("container: ", 1)[1] for line in workflow.splitlines()
-                          if line.strip().startswith("container: "))
+        expression = next(line.split("image: ", 1)[1] for line in workflow.splitlines()
+                          if line.strip().startswith("image: "))
         selection = re.fullmatch(
-            r"\$\{\{ inputs\.architecture == 'arm64' && !inputs\.cross_compile && '(\S+@sha256:[0-9a-f]{64})' \|\| '' \}\}",
+            r"\$\{\{ !contains\(fromJSON\(inputs\.runner\), 'self-hosted'\) && '(\S+@sha256:[0-9a-f]{64})' \|\| '' \}\}",
             expression)
         self.assertIsNotNone(selection)
         self.assertIn("TEST_CONTAINER_IMAGE: " + expression, workflow)
-        self.assertIn("if: inputs.architecture == 'arm64' && !inputs.cross_compile", workflow)
+        self.assertIn("      options: --init\n", workflow)
+        self.assertIn("if: ${{ !contains(fromJSON(inputs.runner), 'self-hosted') }}", workflow)
         timeout_modules = re.search(
-            r"contains\(fromJSON\('(\[[^\]]+\])'\), inputs\.module\)\) \|\|", workflow)
+            r"contains\(fromJSON\('(\[[^\]]+\])'\), inputs\.module\) && 360 \|\|", workflow)
         self.assertIsNotNone(timeout_modules)
-        self.assertEqual(set(json.loads(timeout_modules[1])), registry_ci.P4_MODULES)
+        self.assertEqual(set(json.loads(timeout_modules[1])),
+                         {"p4c", "p4lang-bmv2", "sonic-dash", "sonic-pins", "sonic-swss"})
         self.assertIn("CI_EXECUTION_ARCHITECTURE: ${{ inputs.execution_architecture || inputs.architecture }}", workflow)
         self.assertRegex(workflow, r"cross_compile:\n\s+type: boolean\n\s+default: false")
-        for architecture, execution, cross in (("amd64", "amd64", False), ("arm64", "arm64", False),
-                                                ("arm64", "amd64", True)):
-            with self.subTest(architecture=architecture, cross=cross), tempfile.TemporaryDirectory() as temporary:
+        for architecture, execution, cross, self_hosted in (
+                ("amd64", "amd64", False, False), ("arm64", "arm64", False, False),
+                ("arm64", "amd64", True, False),
+                ("amd64", "amd64", False, True), ("arm64", "amd64", True, True)):
+            with self.subTest(architecture=architecture, cross=cross, self_hosted=self_hosted), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                environment = self.shell_environment(root, architecture, execution, cross)
-                environment["TEST_CONTAINER_IMAGE"] = selection[1] if execution == "arm64" else ""
+                environment = self.shell_environment(root, architecture, execution, cross, self_hosted)
+                environment["TEST_CONTAINER_IMAGE"] = "" if self_hosted else selection[1]
                 for name in ("Validate execution route", "Install Bazel 8.5.1", "Build and test through the registry"):
                     result = subprocess.run(["/bin/bash", "-c", self.step(workflow, name)], env=environment,
                                             text=True, capture_output=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
                 checksum = (root / "CHECKSUM_LOG").read_text().split()
                 self.assertEqual((root / "CHECKSUM_ARGS").read_text().splitlines(), ["--check", "--strict"])
-                if execution == "amd64":
-                    self.assertEqual(checksum, ["61d89402f0368e64b6c827be5de79d8e65382e8124c3cbb97325611a1851392e",
+                bazel_arch, bazel_sha = {
+                    "amd64": ("x86_64", "61d89402f0368e64b6c827be5de79d8e65382e8124c3cbb97325611a1851392e"),
+                    "arm64": ("arm64", "b7f2a85595e8a87d54843bc656c1e379fd9b8c1b5f783dc41717c1d7eb7cc49f"),
+                }[execution]
+                if self_hosted:
+                    self.assertEqual(checksum, [bazel_sha,
                                                 "/usr/local/lib/bazel-8.5.1"])
                     self.assertFalse((root / "CURL_LOG").exists())
                     self.assertFalse((root / "INSTALL_LOG").exists())
                 else:
-                    self.assertEqual(checksum, ["b7f2a85595e8a87d54843bc656c1e379fd9b8c1b5f783dc41717c1d7eb7cc49f",
+                    self.assertEqual(checksum, [bazel_sha,
                                                 "/tmp/bazel"])
-                    self.assertIn("https://releases.bazel.build/8.5.1/release/bazel-8.5.1-linux-arm64",
+                    self.assertIn("https://releases.bazel.build/8.5.1/release/bazel-8.5.1-linux-" + bazel_arch,
                                   (root / "CURL_LOG").read_text().splitlines())
                     self.assertEqual((root / "INSTALL_LOG").read_text().splitlines(),
                                      ["-m", "0755", "/tmp/bazel", "/usr/local/bin/bazel"])
                 arguments = (root / "CAPTURE").read_text().splitlines()
                 self.assertEqual(arguments[arguments.index("--architecture") + 1], architecture)
                 self.assertEqual(arguments[arguments.index("--test-container-image") + 1],
-                                 environment["SONIC_RUNNER_IMAGE_REFERENCE"] if execution == "amd64" else selection[1])
+                                 environment["SONIC_RUNNER_IMAGE_REFERENCE"] if self_hosted else selection[1])
                 self.assertEqual(arguments[arguments.index("--bazel") + 1], "/usr/local/bin/bazel")
                 self.assertEqual([arg for arg in arguments if arg.startswith("--bazel-startup-arg=")],
                                  ["--bazel-startup-arg=--host_jvm_args=-Xmx2g"])
                 self.assertEqual([arg for arg in arguments if arg.startswith("--bazel-build-arg=")],
                                  ["--bazel-build-arg=--discard_analysis_cache",
                                   "--bazel-build-arg=--repo_env=REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt"]
-                                 if execution == "amd64" else ["--bazel-build-arg=--discard_analysis_cache"])
+                                 if self_hosted else ["--bazel-build-arg=--discard_analysis_cache"])
                 self.assertEqual("--cross-compile" in arguments, cross)
-                self.assertEqual("--test-executor" in arguments, cross)
-                if cross:
+                self.assertEqual("--test-executor" in arguments, cross and self_hosted)
+                self.assertEqual("--native-test-directory" in arguments, cross and not self_hosted)
+                if cross and self_hosted:
                     self.assertEqual(arguments[arguments.index("--test-executor") + 1], environment["ARM_TEST_EXECUTOR"])
                 self.assertEqual(arguments[arguments.index("--work-dir") + 1], str(root / "runner temp/registry-ci"))
-                if execution == "amd64":
+                if self_hosted:
                     self.assertEqual((root / "GIT_LOG").read_text().splitlines(),
                                      ["config", "--global", "--add", "safe.directory", str(root / "workspace")])
                     self.assertEqual(len((root / "SUDO_LOG").read_text().splitlines()), 2)
@@ -2643,10 +2641,11 @@ class TestContainerTests(unittest.TestCase):
         workflow = (registry_ci.ROOT / ".github/workflows/registry-module.yml").read_text()
         script = self.step(workflow, "Build and test through the registry")
         for module in ("p4c", "p4lang-bmv2", "sonic-dash", "sonic-pins", "libyang", "new-native-module"):
-            for target, execution in (("amd64", "amd64"), ("arm64", "amd64"), ("arm64", "arm64")):
-                with self.subTest(module=module, target=target, execution=execution), tempfile.TemporaryDirectory() as tmp:
+            for target, execution, self_hosted in (("amd64", "amd64", False), ("arm64", "arm64", False),
+                                                   ("amd64", "amd64", True), ("arm64", "amd64", True)):
+                with self.subTest(module=module, target=target, self_hosted=self_hosted), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
-                    env = self.shell_environment(root, target, execution, target != execution)
+                    env = self.shell_environment(root, target, execution, target != execution, self_hosted)
                     env["CI_MODULE"] = module
                     result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -2660,7 +2659,7 @@ class TestContainerTests(unittest.TestCase):
                     self.assertEqual([arg for arg in args if arg.startswith("--bazel-build-arg=")],
                         ["--bazel-build-arg=--discard_analysis_cache"] +
                         (["--bazel-build-arg=--repo_env=REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt"]
-                         if execution == "amd64" else []))
+                         if self_hosted else []))
 
     def test_manual_profile_request_reaches_the_module_runner(self):
         workflow = (registry_ci.ROOT / ".github/workflows/registry-module.yml").read_text()
@@ -2676,11 +2675,12 @@ class TestContainerTests(unittest.TestCase):
     def test_module_archive_preserves_modes_and_uses_sudo_only_for_local_execution(self):
         workflow = (registry_ci.ROOT / ".github/workflows/registry-module.yml").read_text()
         script = self.step(workflow, "Archive module validation results")
-        for architecture, execution, cross in (("amd64", "amd64", False), ("arm64", "arm64", False),
-                                                ("arm64", "amd64", True)):
-            with self.subTest(architecture=architecture, cross=cross), tempfile.TemporaryDirectory() as temporary:
+        for architecture, execution, cross, self_hosted in (
+                ("amd64", "amd64", False, False), ("arm64", "arm64", False, False),
+                ("amd64", "amd64", False, True), ("arm64", "amd64", True, True)):
+            with self.subTest(architecture=architecture, cross=cross, self_hosted=self_hosted), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                environment = self.shell_environment(root, architecture, execution, cross)
+                environment = self.shell_environment(root, architecture, execution, cross, self_hosted)
                 payload = root / "workspace/ci-artifacts/payload"
                 payload.write_bytes(b"retained evidence\n")
                 payload.chmod(0o751)
@@ -2695,7 +2695,7 @@ class TestContainerTests(unittest.TestCase):
                     member = transport.getmember("./payload")
                     self.assertEqual(member.mode, 0o751)
                     self.assertEqual(transport.extractfile(member).read(), b"retained evidence\n")
-                if execution == "amd64":
+                if self_hosted:
                     self.assertEqual(len((root / "SUDO_LOG").read_text().splitlines()), 3)
                     self.assertEqual((root / "CHOWN_LOG").read_text().splitlines(),
                                      [f"{os.getuid()}:{os.getgid()}", str(archive)])
@@ -2718,7 +2718,8 @@ class BazelStartupArgumentTests(unittest.TestCase):
                     registry_ci.main()
                 execute.assert_called_once_with(registry_ci.ROOT, "alpha", "1.0.0", "amd64",
                                                 Path("/tmp/work"), Path("/tmp/artifacts"), "bazel", None,
-                                                startup, build, False, None, profile_analysis=False)
+                                                startup, build, False, None, profile_analysis=False,
+                                                native_test_directory=None)
 
 
     def test_cli_keeps_cross_compilation_and_runtime_explicit(self) -> None:

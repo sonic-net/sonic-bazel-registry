@@ -63,7 +63,7 @@ on:
       runner:
         description: Native diagnostic runner route
         type: string
-        default: '["self-hosted","Linux","X64","debian-trixie-container"]'
+        default: '["ubuntu-24.04"]'
       cross_compile:
         type: boolean
         default: false
@@ -111,18 +111,21 @@ jobs:
     if: ${{ !cancelled() && (needs.p4_sources.result == 'success' || needs.p4_sources.result == 'skipped') }}
     name: Validate module
     runs-on: ${{ fromJSON(inputs.runner) }}
-    # Large P4 graphs and the cold SWSS cross-build can take over three hours.
+    outputs:
+      native_test_artifact_id: ${{ steps.upload_native_tests.outputs.artifact-id }}
+      native_test_sha256: ${{ steps.archive_native_tests.outputs.sha256 }}
+    # Large P4 graphs and cold SWSS builds can take over three hours.
     timeout-minutes: >-
-      ${{ (((contains(fromJSON(inputs.runner), 'debian-trixie-container') ||
-             contains(fromJSON(inputs.runner), 'debian-trixie-container-large')) &&
-            contains(fromJSON('["p4c","p4lang-bmv2","sonic-dash","sonic-pins"]'), inputs.module)) ||
-           (inputs.cross_compile && inputs.module == 'sonic-swss' &&
-            inputs.version == '0.0.3-9c3797990d4b5a79100a40fe7689927c18212361')) && 360 ||
+      ${{ contains(fromJSON('["p4c","p4lang-bmv2","sonic-dash","sonic-pins","sonic-swss"]'), inputs.module) && 360 ||
           (inputs.cross_compile && inputs.module == 'sonic-fips' &&
            contains(fromJSON('["0.0.6-18a778db501d455f8a1b6d1e3ef8e17121661177","0.0.6-1a8daf8dd8a3ad54de0e91a55b46fd5bbd206763"]'), inputs.version)) && 240 || 180 }}
     # Local native/cross jobs execute directly in the fresh Trixie runner.
-    # Only native hosted ARM needs the separate pinned job image.
-    container: ${{ inputs.architecture == 'arm64' && !inputs.cross_compile && 'debian:trixie-20260918@sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c' || '' }}
+    # GitHub-hosted jobs need the separate pinned job image.
+    container:
+      image: ${{ !contains(fromJSON(inputs.runner), 'self-hosted') && 'debian:trixie-20260918@sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c' || '' }}
+      # Cross builds wait for a Bazel server to exit. Without an init process to
+      # reap it, the server stays a zombie and `bazel shutdown` fails.
+      options: --init
     defaults:
       run:
         shell: bash
@@ -136,7 +139,7 @@ jobs:
       CI_EXECUTION_ARCHITECTURE: ${{ inputs.execution_architecture || inputs.architecture }}
       CI_CROSS_COMPILE: ${{ inputs.cross_compile }}
       ARM_TEST_EXECUTOR: /usr/local/bin/sonic-arm64
-      TEST_CONTAINER_IMAGE: ${{ inputs.architecture == 'arm64' && !inputs.cross_compile && 'debian:trixie-20260918@sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c' || '' }}
+      TEST_CONTAINER_IMAGE: ${{ !contains(fromJSON(inputs.runner), 'self-hosted') && 'debian:trixie-20260918@sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c' || '' }}
     steps:
       - name: Bypass the proxy for Bazel Central Registry
         if: runner.environment == 'self-hosted'
@@ -151,16 +154,16 @@ jobs:
             amd64:amd64:false:x86_64|arm64:arm64:false:aarch64|arm64:amd64:true:x86_64) ;;
             *) echo "Unsupported target/native execution route" >&2; exit 1 ;;
           esac
-          if [[ "$CI_CROSS_COMPILE" == true ]]; then
+          if [[ "$CI_CROSS_COMPILE" == true && "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
             [[ -x "$ARM_TEST_EXECUTOR" ]] || { echo "Missing ARM test executor" >&2; exit 1; }
           fi
       - name: Install build and package test tools
-        if: inputs.architecture == 'arm64' && !inputs.cross_compile
+        if: ${{ !contains(fromJSON(inputs.runner), 'self-hosted') }}
         run: |
           set -euo pipefail
           apt-get update
           # LLVM needs libxml2; installed SDK tests exercise their pkg-config metadata.
-          apt-get install -y --no-install-recommends binutils build-essential ca-certificates curl file gdb git libxml2 libzstd-dev patch pkg-config python3 tar unzip xz-utils zlib1g-dev zstd
+          apt-get install -y --no-install-recommends binutils build-essential ca-certificates curl file gdb git jq libxml2 libzstd-dev patch pkg-config python3 tar unzip xz-utils zlib1g-dev zstd
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -191,14 +194,6 @@ jobs:
           artifact-ids: ${{ inputs.http_audit_artifact_id }}
           path: ${{ runner.temp }}/debian-http-audit
           merge-multiple: true
-      - name: Prepare a Debian ARM kernel for the Linux AIO test
-        if: inputs.cross_compile && inputs.module == 'rules_distroless'
-        run: |
-          sudo -n apt-get -q update
-          sudo -n apt-get -q -y --no-install-recommends install qemu-system-arm cpio
-          bundle="$RUNNER_TEMP/arm-kernel"
-          ci/arm_kernel_test/prepare.sh "$bundle"
-          echo "ARM_TEST_EXECUTOR=$bundle/executor" >> "$GITHUB_ENV"
       - name: Expose the ARM64 loader to build-infra actions
         if: inputs.cross_compile && inputs.module == 'sonic-build-infra'
         run: |
@@ -230,7 +225,7 @@ jobs:
               ;;
             *) echo "Unsupported native architecture" >&2; exit 1 ;;
           esac
-          if [[ "$CI_EXECUTION_ARCHITECTURE" == amd64 ]]; then
+          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
             printf '%s  %s\n' "$bazel_sha" /usr/local/lib/bazel-8.5.1 | sha256sum --check --strict
           else
             curl --fail --location --retry 3 --output /tmp/bazel "https://releases.bazel.build/8.5.1/release/bazel-8.5.1-linux-${bazel_arch}"
@@ -335,7 +330,7 @@ jobs:
           fi
           # Budget local actions and record cgroup memory pressure around validation.
           RESOURCE_RECEIPT=(python3 ci/runner_resources.py "$GITHUB_WORKSPACE/ci-artifacts/runner-resources.json")
-          if [[ "$CI_EXECUTION_ARCHITECTURE" == amd64 ]]; then
+          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
             TEST_CONTAINER_IMAGE="${SONIC_RUNNER_IMAGE_REFERENCE:?Missing runner image identity}"
             ROOT=(sudo -n)
             SECRET_ENV=(--preserve-env=DEBIAN_MIRROR_ROOT,DEBIAN_SECURITY_MIRROR_ROOT,DEBIAN_MIRROR_BASE_URL,DEBIAN_SECURITY_MIRROR_BASE_URL,GITHUB_ACTIONS)
@@ -344,7 +339,9 @@ jobs:
             BAZEL_BUILD_ARGS+=(--bazel-build-arg=--repo_env=REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt)
             "${ROOT[@]}" git config --global --add safe.directory "$GITHUB_WORKSPACE"
           fi
-          if [[ "$CI_CROSS_COMPILE" == true ]]; then
+          if [[ "$CI_CROSS_COMPILE" == true && "$RUNNER_ENVIRONMENT" != self-hosted ]]; then
+            CROSS_ARGS=(--cross-compile --native-test-directory "$RUNNER_TEMP/native-test-bundle")
+          elif [[ "$CI_CROSS_COMPILE" == true ]]; then
             CROSS_ARGS=(--cross-compile --test-executor "$ARM_TEST_EXECUTOR")
           fi
           # Keep the worker proxy out of the elevated build process. Artifact
@@ -394,7 +391,7 @@ jobs:
       - name: Archive module validation results
         id: archive
         if: always()
-        env:
+        env: &artifact_mirrors
           DEBIAN_MIRROR_ROOT: ${{ steps.mirror_config.outputs.kind == 'roots' && secrets.DEBIAN_MIRROR_ROOT || '' }}
           DEBIAN_MIRROR_BASE_URL: ${{ steps.mirror_config.outputs.kind == 'dated' && secrets.DEBIAN_MIRROR_BASE_URL || '' }}
           DEBIAN_SECURITY_MIRROR_ROOT: ${{ steps.mirror_config.outputs.kind == 'roots' && secrets.DEBIAN_SECURITY_MIRROR_ROOT || '' }}
@@ -403,7 +400,7 @@ jobs:
           set -euo pipefail
           ROOT=()
           SECRET_ENV=()
-          if [[ "$CI_EXECUTION_ARCHITECTURE" == amd64 ]]; then
+          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
             ROOT=(sudo -n)
             SECRET_ENV=(--preserve-env=DEBIAN_MIRROR_ROOT,DEBIAN_SECURITY_MIRROR_ROOT,DEBIAN_MIRROR_BASE_URL,DEBIAN_SECURITY_MIRROR_BASE_URL,GITHUB_ACTIONS)
           fi
@@ -411,7 +408,7 @@ jobs:
           "${ROOT[@]}" "${SECRET_ENV[@]}" python3 ci/private_mirrors.py check-artifacts \
             --artifacts "$GITHUB_WORKSPACE/ci-artifacts"
           "${ROOT[@]}" bash ci/archive_artifacts.sh "$GITHUB_WORKSPACE/ci-artifacts" "$archive"
-          if [[ -f "$archive" && "$CI_EXECUTION_ARCHITECTURE" == amd64 ]]; then
+          if [[ -f "$archive" && "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
             # Keep permissions inside the TAR intact while letting the
             # non-root upload action read the root-created archive.
             sudo -n chown "$(id -u):$(id -g)" "$archive"
@@ -422,5 +419,86 @@ jobs:
         with:
           name: registry-ci-${{ inputs.module }}-${{ inputs.version }}-${{ inputs.architecture }}
           path: ${{ runner.temp }}/registry-ci-evidence.tar
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Archive cross-built ARM64 tests
+        if: ${{ inputs.cross_compile && !contains(fromJSON(inputs.runner), 'self-hosted') }}
+        id: archive_native_tests
+        env: *artifact_mirrors
+        run: |
+          set -euo pipefail
+          upload="$RUNNER_TEMP/native-test-upload"
+          mkdir "$upload"
+          archive="$upload/tests.tar"
+          test -f "$RUNNER_TEMP/native-test-bundle/manifest.json"
+          bash ci/archive_artifacts.sh "$RUNNER_TEMP/native-test-bundle" "$archive"
+          python3 ci/private_mirrors.py check-artifacts --artifacts "$upload"
+          read -r digest _ < <(sha256sum "$archive")
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+      - name: Publish cross-built ARM64 tests
+        if: ${{ inputs.cross_compile && !contains(fromJSON(inputs.runner), 'self-hosted') }}
+        id: upload_native_tests
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-tests-${{ inputs.module }}-${{ inputs.version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-test-upload/tests.tar
+          if-no-files-found: error
+          retention-days: 14
+
+  native_tests:
+    name: Run cross-built tests on ARM64
+    needs: validate
+    # Optional source staging can be skipped before a successful validation job.
+    if: ${{ !cancelled() && needs.validate.result == 'success' && inputs.cross_compile && !contains(fromJSON(inputs.runner), 'self-hosted') }}
+    runs-on: ubuntu-24.04-arm
+    container: &arm_test_image debian:trixie-20260918@sha256:9cc080028c43b27d2074d63a5f9caf7166d731494965616c1a6d2827a004585c
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CI_MODULE: ${{ inputs.module }}
+      CI_VERSION: ${{ inputs.version }}
+      TEST_CONTAINER_IMAGE: *arm_test_image
+    steps:
+      - name: Install native test tools
+        run: |
+          set -euo pipefail
+          apt-get -o APT::Update::Error-Mode=any update
+          apt-get install -y --no-install-recommends binutils ca-certificates git procps python3 xz-utils zstd
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Require a cross-built test artifact
+        env:
+          BUILT_ARTIFACT: ${{ needs.validate.outputs.native_test_artifact_id }}
+          BUILT_SHA256: ${{ needs.validate.outputs.native_test_sha256 }}
+        run: |
+          [[ "$BUILT_ARTIFACT" =~ ^[0-9]+$ && "$BUILT_SHA256" =~ ^[0-9a-f]{64}$ ]]
+      - name: Download this build's ARM64 tests
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.validate.outputs.native_test_artifact_id }}
+          path: ${{ runner.temp }}/native-test-download
+          merge-multiple: true
+      - name: Execute the verified tests in native Trixie
+        env:
+          BUILT_SHA256: ${{ needs.validate.outputs.native_test_sha256 }}
+        run: |
+          python3 -B ci/registry_ci.py run-native-tests --module "$CI_MODULE" --version "$CI_VERSION" \
+            --archive "$RUNNER_TEMP/native-test-download/tests.tar" --sha256 "$BUILT_SHA256" \
+            --artifacts "$RUNNER_TEMP/native-test-results" --test-container-image "$TEST_CONTAINER_IMAGE"
+      - name: Archive native test results
+        id: archive_results
+        if: always()
+        run: bash ci/archive_artifacts.sh "$RUNNER_TEMP/native-test-results" "$RUNNER_TEMP/native-test-results.tar"
+      - name: Retain native test results
+        if: always() && steps.archive_results.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-test-results-${{ inputs.module }}-${{ inputs.version }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-test-results.tar
           if-no-files-found: warn
           retention-days: 14

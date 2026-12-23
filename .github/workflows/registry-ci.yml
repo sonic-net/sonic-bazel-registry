@@ -14,6 +14,10 @@ on:
         description: Build and test every version in the selected ref as a standalone catalog
         type: boolean
         default: false
+      arm_cross_fixture:
+        description: Test the ARM cross compiler and emulated runtime on the self-hosted Trixie pool
+        type: boolean
+        default: false
       private_mirror_probe:
         description: Verify private Debian mirror availability with fresh Bazel downloads
         type: boolean
@@ -30,7 +34,7 @@ concurrency:
 jobs:
   plan:
     name: Plan module validation
-    runs-on: [self-hosted, Linux, X64, debian-trixie-container]
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -50,7 +54,7 @@ jobs:
         id: mirror_config
         if: ${{ runner.environment == 'self-hosted' && github.actor != 'dependabot[bot]' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && hashFiles('ci/private_mirrors.py') != '' }}
         run: echo "kind=${{ hashFiles('ci/debian_snapshots.json') != '' && 'roots' || 'dated' }}" >> "$GITHUB_OUTPUT"
-      # The existing Trixie JDK includes jdk.compiler even without a javac CLI.
+      # Only self-hosted jobs load this agent.
       # Optional compile/transfer failures cannot invalidate ordinary planning;
       # the mirror wrapper reports missing telemetry instead of claiming coverage.
       - name: Compile the maintained audit source once
@@ -82,7 +86,6 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           ALL_VERSIONS: ${{ inputs.all_versions || inputs.standalone_catalog }}
           STANDALONE_CATALOG: ${{ inputs.standalone_catalog }}
-          P4_RUNNER_PROFILE: ${{ vars.REGISTRY_P4_RUNNER_PROFILE || 'large' }}
         run: |
           set -euo pipefail
           POLICY_FLAGS=()
@@ -108,13 +111,13 @@ jobs:
           printf 'Event: %s\nPublished baseline: %s\nPR base: %s\nHead: %s\n' \
             "$EVENT_NAME" "$PUBLISHED_SHA" "$BASE_SHA" "$HEAD_SHA" | tee plan.log
           if [[ "$EVENT_NAME" == pull_request ]]; then
-            python3 ci/registry_ci.py plan --p4-runner-profile="$P4_RUNNER_PROFILE" --published "$PUBLISHED_SHA" \
+            python3 ci/registry_ci.py plan --published "$PUBLISHED_SHA" \
               --base "$BASE_SHA" --head "$HEAD_SHA" --output plan.json 2>&1 | tee -a plan.log
           elif [[ "$EVENT_NAME" == workflow_dispatch && "$ALL_VERSIONS" == true ]]; then
-            python3 ci/registry_ci.py plan --p4-runner-profile="$P4_RUNNER_PROFILE" --published "$PUBLISHED_SHA" \
+            python3 ci/registry_ci.py plan --published "$PUBLISHED_SHA" \
               --head "$HEAD_SHA" --all --output plan.json 2>&1 | tee -a plan.log
           else
-            python3 ci/registry_ci.py plan --p4-runner-profile="$P4_RUNNER_PROFILE" --published "$PUBLISHED_SHA" \
+            python3 ci/registry_ci.py plan --published "$PUBLISHED_SHA" \
               "${POLICY_FLAGS[@]}" --head "$HEAD_SHA" --latest --output plan.json 2>&1 | tee -a plan.log
           fi
           python3 - <<'PY'
@@ -124,15 +127,16 @@ jobs:
           import sys
 
           sys.path.insert(0, str(Path(os.environ["GITHUB_WORKSPACE"]) / "ci"))
-          from registry_ci import module_runner
+          from registry_ci import CROSS_BUILT_MODULES, RUNNERS
 
           matrix = json.loads(Path("plan.json").read_text())
-          routes = {("amd64", "amd64", False), ("arm64", "amd64", True)}
+          routes = {("amd64", "amd64", False), ("arm64", "arm64", False), ("arm64", "amd64", True)}
           identities = set()
           for job in matrix["include"]:
               route = (job.get("architecture"), job.get("execution_architecture"), job.get("cross_compile"))
               if (type(job.get("cross_compile")) is not bool or route not in routes
-                      or job.get("runner") != module_runner(job["module"], route[1], os.environ["P4_RUNNER_PROFILE"])):
+                      or job["cross_compile"] != (route[0] == "arm64" and job["module"] in CROSS_BUILT_MODULES)
+                      or job.get("runner") != RUNNERS[route[1]]):
                   raise SystemExit("Unsupported execution route in validation plan")
               identity = (job["module"], job["version"], job["architecture"])
               if identity in identities:
@@ -169,7 +173,8 @@ jobs:
         include:
           - architecture: amd64
             timeout_minutes: 45
-            runner: [self-hosted, Linux, X64, debian-trixie-container]
+            # The mirror probe needs the private network behind the Trixie pool.
+            runner: ${{ fromJSON(inputs.private_mirror_probe && '["self-hosted","Linux","X64","debian-trixie-container"]' || '["ubuntu-24.04"]') }}
             machine: x86_64
             bazel_arch: x86_64
             bazel_sha: 61d89402f0368e64b6c827be5de79d8e65382e8124c3cbb97325611a1851392e
@@ -218,7 +223,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$(uname -m)" == "$EXPECTED_MACHINE" ]]
-          if [[ "$BAZEL_ARCH" == x86_64 ]]; then
+          if [[ "$RUNNER_ENVIRONMENT" == self-hosted ]]; then
             printf '%s  %s\n' "$BAZEL_SHA" /usr/local/lib/bazel-8.5.1 | sha256sum --check --strict
             # The image wrapper passes its Java CA store as a startup option,
             # including when tests use --ignore_all_rc_files.
@@ -291,7 +296,7 @@ jobs:
   cross_fixture:
     name: ARM cross compiler and runtime fixture
     needs: plan
-    if: ${{ always() && !cancelled() }}
+    if: ${{ always() && !cancelled() && inputs.arm_cross_fixture }}
     runs-on: [self-hosted, Linux, X64, debian-trixie-container]
     timeout-minutes: 60
     env:
@@ -376,7 +381,7 @@ jobs:
     if: ${{ always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.has_jobs == 'true' }}
     strategy:
       fail-fast: false
-      # One module budget per run covers native AMD64 and every ARM cross job.
+      # One module budget per run covers native AMD64 and ARM64 jobs.
       max-parallel: 10
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     uses: ./.github/workflows/registry-module.yml
@@ -411,7 +416,7 @@ jobs:
     name: ${{ github.event_name == 'workflow_dispatch' && inputs.standalone_catalog && 'Registry snapshot validation' || 'Registry CI' }}
     if: always()
     needs: [plan, unit, cross_fixture, modules_local, modules_overflow]
-    runs-on: [self-hosted, Linux, X64, debian-trixie-container]
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require successful planning, runner tests, and module validation
@@ -419,6 +424,7 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           UNIT_RESULT: ${{ needs.unit.result }}
+          CROSS_FIXTURE_REQUESTED: ${{ inputs.arm_cross_fixture || false }}
           CROSS_FIXTURE_RESULT: ${{ needs.cross_fixture.result }}
           MODULE_RESULT: ${{ needs.modules_local.result }}
           HAS_JOBS: ${{ needs.plan.outputs.has_jobs }}
@@ -428,13 +434,13 @@ jobs:
           set -euo pipefail
           [[ "$PLAN_RESULT" == success ]]
           [[ "$UNIT_RESULT" == success ]]
-          [[ "$CROSS_FIXTURE_RESULT" == success ]]
-          require_modules() {
+          require_result() {
             if [[ "$1" == true ]]; then
               [[ "$2" == success ]]
             else
               [[ "$1" == false && "$2" == skipped ]]
             fi
           }
-          require_modules "$HAS_JOBS" "$MODULE_RESULT"
-          require_modules "$HAS_OVERFLOW_JOBS" "$OVERFLOW_RESULT"
+          require_result "$CROSS_FIXTURE_REQUESTED" "$CROSS_FIXTURE_RESULT"
+          require_result "$HAS_JOBS" "$MODULE_RESULT"
+          require_result "$HAS_OVERFLOW_JOBS" "$OVERFLOW_RESULT"
