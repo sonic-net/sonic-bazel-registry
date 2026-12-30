@@ -37,6 +37,7 @@
   "rules_foreign_cc": ["github.com/bazel-contrib/rules_foreign_cc"],
   "rules_go": ["github.com/bazel-contrib/rules_go"],
   "rules_python": ["github.com/bazel-contrib/rules_python"],
+  "rules_rs": ["github.com/hermeticbuild/rules_rs"],
   "sai": ["github.com/opencomputeproject/sai"],
   "scapy": ["github.com/secdev/scapy"],
   "sflowtool": ["github.com/sflow/sflowtool"],

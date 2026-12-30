@@ -1,0 +1,10 @@
+{
+  "versions": [
+    "0.1.0.sonic.1"
+  ],
+  "homepage": "https://github.com/hermeticbuild/rules_rs",
+  "repository": [
+    "github:hermeticbuild/rules_rs"
+  ],
+  "yanked_versions": {}
+}
