@@ -1,0 +1,2 @@
+# Upstream pyproject.toml dev dependency group: pytest>=8.3.0,<10.
+pytest==8.4.2
