@@ -72,7 +72,7 @@ class PrivateMirrorSecretBoundaryTest(unittest.TestCase):
         workflow = (WORKFLOWS / "registry-ci.yml").read_text()
         self.assertNotIn("\n  http_audit:\n", workflow)
         producer = workflow.split("  plan:\n", 1)[1].split("  unit:\n", 1)[0]
-        self.assertIn("runs-on: [self-hosted, Linux, X64, debian-trixie-container]", producer)
+        self.assertIn("runs-on: ubuntu-24.04", producer)
         compile_step = step(producer, "Compile the maintained audit source once")
         upload_step = step(producer, "Publish the same-run audit agent")
         self.assertIn("continue-on-error: true", compile_step)
@@ -112,9 +112,11 @@ class PrivateMirrorSecretBoundaryTest(unittest.TestCase):
             self.assertIn("needs: plan", job)
             for plan_result in ("success", "failure", "skipped"):
                 self.assertEqual(bool(expression_value(condition, {"needs.plan.result": plan_result,
+                                                                   "inputs.arm_cross_fixture": True,
                                                                    "needs.plan.outputs.has_jobs": "true"})),
                                  name != "modules_local" or plan_result == "success")
                 self.assertFalse(expression_value(condition, {"needs.plan.result": plan_result,
+                                                               "inputs.arm_cross_fixture": True,
                                                                "needs.plan.outputs.has_jobs": "true",
                                                                "_cancelled": True}))
         reusable = (WORKFLOWS / "registry-module.yml").read_text()
@@ -292,6 +294,7 @@ class PrivateMirrorWorkflowCommandTest(unittest.TestCase):
                                 GITHUB_WORKSPACE=str(self.directory), RUNNER_TEMP=str(self.directory / "tmp"),
                                 CI_MODULE="fixture", CI_VERSION="1.0", CI_ARCHITECTURE="amd64",
                                 CI_EXECUTION_ARCHITECTURE="amd64", CI_CROSS_COMPILE="false",
+                                RUNNER_ENVIRONMENT="self-hosted",
                                 ARM_TEST_EXECUTOR="/usr/local/bin/sonic-arm64",
                                 TEST_CONTAINER_IMAGE="", SONIC_RUNNER_IMAGE_REFERENCE="fixture@sha256:" + "a" * 64,
                                 CAPTURE=str(self.capture), FAIL_CHECK="0", GITHUB_ACTIONS="true", **ROOT_SECRETS)

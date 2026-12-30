@@ -50,11 +50,18 @@ _ORIGIN_SPEC = importlib.util.spec_from_file_location("registry_source_origin", 
 assert _ORIGIN_SPEC is not None and _ORIGIN_SPEC.loader is not None
 source_origin = importlib.util.module_from_spec(_ORIGIN_SPEC)
 _ORIGIN_SPEC.loader.exec_module(source_origin)
-P4_MODULES = {"p4c", "p4lang-bmv2", "sonic-dash", "sonic-pins"}
+_NATIVE_TEST_SPEC = importlib.util.spec_from_file_location(
+    "registry_native_test_bundle", Path(__file__).with_name("native_test_bundle.py"))
+assert _NATIVE_TEST_SPEC is not None and _NATIVE_TEST_SPEC.loader is not None
+native_test_bundle = importlib.util.module_from_spec(_NATIVE_TEST_SPEC)
+_NATIVE_TEST_SPEC.loader.exec_module(native_test_bundle)
 RUNNERS = {
-    "amd64": ["self-hosted", "Linux", "X64", "debian-trixie-container"],
+    "amd64": ["ubuntu-24.04"],
     "arm64": ["ubuntu-24.04-arm"],
 }
+# ARM64 targets built on AMD64, with their tests run on a native ARM64 runner.
+# sonic-fips needs build tools that sonic-build-infra only provides for AMD64.
+CROSS_BUILT_MODULES = {"rules_distroless", "sonic-fips"}
 FIPS_CROSS_VERSION = "0.0.6-18a778db501d455f8a1b6d1e3ef8e17121661177"
 FIPS_CROSS_VERSIONS = {FIPS_CROSS_VERSION, "0.0.6-1a8daf8dd8a3ad54de0e91a55b46fd5bbd206763"}
 
@@ -693,15 +700,6 @@ def check_version_policy(root: Path, published: str, head: str,
     return published_entries, aligned_entries
 
 
-def module_runner(module: str, execution_architecture: str, p4_runner_profile: str) -> list[str]:
-    """Choose capacity after the target's native/cross route has been determined."""
-    # Compiling the collector's DataDog API client exceeds the standard 6 GiB slot.
-    large = module == "otelcol-contrib" or (module in P4_MODULES and p4_runner_profile == "large")
-    if large and execution_architecture == "amd64":
-        return ["self-hosted", "Linux", "X64", "debian-trixie-container-large"]
-    return RUNNERS[execution_architecture]
-
-
 def added_cross_toolchain_versions(root: Path, base: str, head: str) -> set[str] | None:
     """Recognize additions to the version set with all other Python unchanged."""
     trees = []
@@ -739,8 +737,7 @@ def added_cross_toolchain_versions(root: Path, base: str, head: str) -> set[str]
 
 def plan(root: Path, base: str | None, head: str | None, all_versions: bool = False,
          latest_versions: bool = False, published: str | None = None,
-         push: bool = False, p4_runner_profile: str = "large") -> dict:
-    require(p4_runner_profile in ("standard", "large"), "Invalid P4 runner profile")
+         push: bool = False) -> dict:
     require(not (all_versions and latest_versions), "Choose either --all or --latest")
     require(not ((all_versions or latest_versions) and base),
             "Do not combine --all/--latest with --base")
@@ -834,9 +831,11 @@ def plan(root: Path, base: str | None, head: str | None, all_versions: bool = Fa
     for module, version in sorted(selected):
         config = validate_entry(root, module, version)
         for architecture in config["architectures"]:
+            cross_compile = architecture == "arm64" and module in CROSS_BUILT_MODULES
+            execution_architecture = "amd64" if cross_compile else architecture
             include.append({"module": module, "version": version, "architecture": architecture,
-                            "execution_architecture": "amd64", "cross_compile": architecture == "arm64",
-                            "runner": module_runner(module, "amd64", p4_runner_profile)})
+                            "execution_architecture": execution_architecture, "cross_compile": cross_compile,
+                            "runner": RUNNERS[execution_architecture]})
     return {"include": include}
 
 
@@ -1569,7 +1568,7 @@ def prepare_test_runtime(config: dict, source: Path, consumer: Path, artifacts: 
 
 
 def python_runtime_identity(runtime: Path, consumer: Path, log: Path,
-                            executor_prefix: list[str] | None = None) -> dict:
+                            executor_prefix: list[str] | None = None, *, native_arm: bool = False) -> dict:
     """Inspect the real interpreter, including its architecture and exact ABI."""
     executable = (runtime / "bin/python3").resolve(strict=True)
     require(executable.is_relative_to(runtime.resolve()), "Python interpreter escapes its runtime")
@@ -1577,7 +1576,8 @@ def python_runtime_identity(runtime: Path, consumer: Path, log: Path,
         header = stream.read(20)
     require(header[:6] == b"\x7fELF\x02\x01", "Python runtime requires a 64-bit little-endian ELF interpreter")
     machine = int.from_bytes(header[18:20], "little")
-    require(machine == (183 if executor_prefix else 62), "Python runtime has the wrong ELF architecture")
+    arm = native_arm or bool(executor_prefix)
+    require(machine == (183 if arm else 62), "Python runtime has the wrong ELF architecture")
     probe = (
         "import json, platform, sys; "
         "print(json.dumps(dict(machine=platform.machine(), version=list(sys.version_info), "
@@ -1585,7 +1585,7 @@ def python_runtime_identity(runtime: Path, consumer: Path, log: Path,
     )
     run_logged([*(executor_prefix or []), str(executable), "-I", "-S", "-c", probe], consumer, log)
     identity = read_json(log)
-    require(identity.get("machine") == ("aarch64" if executor_prefix else "x86_64"),
+    require(identity.get("machine") == ("aarch64" if arm else "x86_64"),
             "Python runtime must execute with its actual architecture")
     identity["elf_machine"] = machine
     with executable.open("rb") as stream:
@@ -1631,15 +1631,25 @@ def prepare_fips_recipe_perl(consumer: Path, work_dir: Path, artifacts: Path,
 
 def prepare_cross_python_runtimes(bazel_prefix: list[str], flags: list[str], test_targets: list[str],
                                   output_base: Path, consumer: Path, artifacts: Path,
-                                  executor_prefix: list[str]) -> list[dict]:
+                                  executor_prefix: list[str] | None, *, test_environments: Path | None = None) -> list[dict]:
     """Use the locked ARM peers of exec-configured Python only inside tests.
 
     Some unchanged test launchers embed the execution toolchain's Python even
     while testing an ARM binary. Native build actions keep that AMD64 runtime;
     PRoot maps its complete, matching ARM runtime into the test's filesystem.
     """
-    run_logged([*bazel_prefix, "cquery", *flags, "set(" + " ".join(test_targets) + ")",
-                "--output=label"], consumer, artifacts / "cross-test-analysis.log")
+    analysis = artifacts / "cross-test-analysis.log"
+    query_output = ["--output=label"]
+    if test_environments is not None:
+        provider = 'providers(target).get("RunEnvironmentInfo")'
+        expression = ('json.encode({"target": str(target.label), '
+                      f'"declared": sorted(getattr({provider}, "environment", {{}}).keys()), '
+                      f'"inherited": getattr({provider}, "inherited_environment", [])}})')
+        query_output = ["--output=starlark", "--starlark:expr=" + expression]
+    run_logged([*bazel_prefix, "cquery", *flags, "set(" + " ".join(test_targets) + ")", *query_output],
+               consumer, analysis)
+    if test_environments is not None:
+        record_test_environments(analysis, flags, test_targets, test_environments)
     external = output_base / "external"
     runtimes = sorted(path for path in external.iterdir()
                       if path.name.startswith("rules_python+") and "+python+python_" in path.name
@@ -1657,16 +1667,75 @@ def prepare_cross_python_runtimes(bazel_prefix: list[str], flags: list[str], tes
         arm = external / arm_name
         require((arm / "STANDALONE_INTERPRETER").is_file(), "Missing declared ARM Python runtime")
         native_identity = python_runtime_identity(native, consumer, artifacts / f"cross-python-{index}-native.json")
-        arm_identity = python_runtime_identity(arm, consumer, artifacts / f"cross-python-{index}-arm.json",
-                                               executor_prefix)
-        require(all(native_identity.get(key) == arm_identity.get(key)
-                    for key in ("version", "implementation", "cache_tag", "abiflags")),
-                "ARM test Python must match the locked native Python version and ABI")
-        mappings.append({"source": str(arm.resolve()), "destination": str(native.resolve()),
-                         "native_repository": native.name, "arm_repository": arm_name,
-                         "native": native_identity, "arm": arm_identity})
+        mapping = {"source": str(arm.resolve()), "destination": str(native.resolve()),
+                   "native_repository": native.name, "arm_repository": arm_name, "native": native_identity}
+        if executor_prefix:
+            arm_identity = python_runtime_identity(arm, consumer, artifacts / f"cross-python-{index}-arm.json",
+                                                   executor_prefix)
+            require_matching_python_abi(native_identity, arm_identity)
+            mapping["arm"] = arm_identity
+        mappings.append(mapping)
     (artifacts / "cross-python-runtimes.json").write_text(json.dumps(mappings, indent=2) + "\n")
     return mappings
+
+
+def record_test_environments(analysis: Path, flags: list[str], targets: list[str], output: Path) -> None:
+    """Retain Bazel's per-target environment contract, without ambient builder values."""
+    overrides = {}
+    for index, flag in enumerate(flags):
+        option, separator, value = flag.partition("=")
+        if option == "--test_env":
+            specification = value if separator else flags[index + 1]
+            name, separator, _ = specification.partition("=")
+            overrides[name] = "declared" if separator else "inherited"
+    environments = {}
+    observed = set()
+    for line in analysis.read_text().splitlines():
+        if not line.startswith("{"):
+            continue
+        result = json.loads(line)
+        target = result["target"]
+        normalized = normalized_label(target)
+        require(normalized not in observed, f"Multiple test configurations for {normalized}")
+        observed.add(normalized)
+        names = {name: mode for mode in ("inherited", "declared") for name in result[mode]}
+        names.update(overrides)
+        contract = {mode: sorted(name for name, selected in names.items() if selected == mode)
+                    for mode in ("declared", "inherited")}
+        environments[target] = environments[normalized] = contract
+    require(observed == set(targets), "Bazel did not report the environment for every required test")
+    native_test_bundle.write_json(output, environments)
+
+
+def require_matching_python_abi(native: dict, arm: dict) -> None:
+    require(all(native.get(key) == arm.get(key) for key in ("version", "implementation", "cache_tag", "abiflags")),
+            "ARM test Python must match the locked native Python version and ABI")
+
+
+def native_test_identity(root: Path, module: str, version: str) -> dict:
+    return {"revision": git(root, "rev-parse", "HEAD").strip(), "module": module, "version": version,
+            "build_architecture": "amd64", "target_architecture": "arm64"}
+
+
+def run_native_tests(root: Path, module: str, version: str, archive: Path, sha256: str,
+                     artifacts: Path, image: str) -> None:
+    require_test_container(image)
+    native = verify_native("arm64")
+    config = validate_entry(root, module, version)
+    require("arm64" in config["architectures"], "ARM64 is not configured for this version")
+    targets = config["test_targets"] + config.get("additional_targets", {}).get("arm64", {}).get("test_targets", [])
+    artifacts.mkdir(parents=True, exist_ok=True)
+    native_test_bundle.write_json(artifacts / "environment.json", {
+        **native, "kernel_release": platform.release(), "test_container_image": image,
+    })
+
+    def verify_python(runtime: Path, native: dict, log: Path) -> None:
+        arm = python_runtime_identity(runtime, runtime, log, native_arm=True)
+        require_matching_python_abi(native, arm)
+
+    with preserve_source_inputs(root, entry_directory(root, module, version), artifacts, native):
+        native_test_bundle.run(archive, sha256, artifacts, native_test_identity(root, module, version), targets,
+                               verify_python=verify_python)
 
 
 def github_source_manifests(root: Path, module: str, version: str,
@@ -1899,7 +1968,7 @@ def run(root: Path, module: str, version: str, architecture: str,
         bazel_startup_args: list[str] | None = None,
         bazel_build_args: list[str] | None = None,
         cross_compile: bool = False, test_executor: Path | None = None,
-        profile_analysis: bool = False) -> None:
+        profile_analysis: bool = False, native_test_directory: Path | None = None) -> None:
     config = validate_entry(root, module, version)
     require(architecture in config["architectures"], "Architecture is not configured for this version")
     additional = config.get("additional_targets", {}).get(architecture, {})
@@ -1907,6 +1976,12 @@ def run(root: Path, module: str, version: str, architecture: str,
     test_targets = config["test_targets"] + additional.get("test_targets", [])
     require(not cross_compile or architecture == "arm64", "Cross compilation supports ARM64 targets on AMD64")
     require(cross_compile or test_executor is None, "A test executor requires explicit cross compilation")
+    if native_test_directory is not None:
+        require(cross_compile and module in CROSS_BUILT_MODULES and test_executor is None,
+                f"Native test export supports ARM64 cross builds of {', '.join(sorted(CROSS_BUILT_MODULES))}")
+        require(not config.get("test_runtime_preparation"),
+                "Native test export does not support registry-managed test runtime installation")
+        native_test_directory = native_test_directory.resolve()
     native = verify_native("amd64" if cross_compile else architecture)
     fips_cross = cross_compile and (module == "sonic-fips" and version in FIPS_CROSS_VERSIONS)
     infra_cross = (cross_compile and module == "sonic-build-infra" and
@@ -1917,7 +1992,7 @@ def run(root: Path, module: str, version: str, architecture: str,
                 "FIPS ARM cross tests require the worker image with sonic-arm64-kernel")
     if config.get("test_runtime_preparation") or cross_compile:
         require_test_container(test_container_image)
-    if cross_compile:
+    if cross_compile and native_test_directory is None:
         require(test_executor is not None and test_executor.is_absolute()
                 and test_executor.is_file() and os.access(test_executor, os.X_OK),
                 "ARM64 cross compilation requires an executable absolute --test-executor path")
@@ -1993,7 +2068,9 @@ def run(root: Path, module: str, version: str, architecture: str,
         shutil.copy2(consumer / "MODULE.bazel", artifacts / "consumer.MODULE.bazel")
         executor_prefix = []
         cross_runtime = None
-        if cross_compile:
+        if native_test_directory is not None:
+            cross_runtime = {}
+        elif cross_compile:
             # Debuggers resolve separate symbols through real paths. Keep /tmp
             # consistent between the guest and this disposable runner container.
             executor_prefix = [str(test_executor), "--bind", "/tmp", "--bind", str(work_dir),
@@ -2129,12 +2206,16 @@ def run(root: Path, module: str, version: str, architecture: str,
                 shutil.copy2(root / "ci" / mapping.name, mapping)
                 shutil.copy2(mapping, artifacts / mapping.name)
                 flags.append("--platform_mappings=" + str(mapping.relative_to(consumer)))
-            if executor_prefix:
+            mappings = []
+            test_environments = work_dir / "native-test-environments.json" if native_test_directory is not None else None
+            if executor_prefix or native_test_directory is not None:
                 mappings = prepare_cross_python_runtimes(prefix, flags, test_targets, output_base,
-                                                         consumer, artifacts, executor_prefix)
+                                                         consumer, artifacts, executor_prefix or None,
+                                                         test_environments=test_environments)
                 cross_runtime["python_runtimes"] = mappings
-                for mapping in mappings:
-                    executor_prefix[-1:-1] = ["--bind-at", mapping["source"], mapping["destination"]]
+                if executor_prefix:
+                    for mapping in mappings:
+                        executor_prefix[-1:-1] = ["--bind-at", mapping["source"], mapping["destination"]]
             apt_lock = None
             apt_lock_config = config.get("test_runtime_preparation", {}).get("apt_lock")
             if apt_lock_config:
@@ -2170,7 +2251,20 @@ def run(root: Path, module: str, version: str, architecture: str,
                 # A parallel ARM build can cache paths from the same QEMU root.
                 # Give PRoot private mount points so its exit cannot remove them.
                 test_flags.append("--test_env=" + PROOT_PRIVATE_BINDS)
-            test_prefix = test_command_prefix(module, flags, executor_prefix)
+            test_strategy = TEST_SANDBOX_STRATEGY
+            test_phase = "test"
+            if native_test_directory is not None:
+                # Let Bazel materialize the declared runfiles and expand the
+                # actual test arguments. The local wrapper records the command;
+                # only the native runner can mark it as having passed.
+                captured = work_dir / "native-test-invocations"
+                captured.mkdir()
+                test_phase = "test-capture"
+                test_strategy = "local"
+                test_prefix = [sys.executable, str(Path(native_test_bundle.__file__).resolve()), str(captured),
+                               str(test_environments)]
+            else:
+                test_prefix = test_command_prefix(module, flags, executor_prefix)
             if test_prefix:
                 test_flags.append("--run_under=" + shlex.join(test_prefix))
             test_flags.extend(cross_test_timeout_flags(module, version, cross_compile, [*flags, *test_flags]))
@@ -2181,12 +2275,20 @@ def run(root: Path, module: str, version: str, architecture: str,
             # separate bind mounts reject those links even on one filesystem.
             # Keep input staging within the disposable container, and leave
             # build action strategies unchanged.
-            run_logged([*prefix, "test", *flags, *test_flags, *(analysis_profile_flags(artifacts, "test") if profile_analysis else []), "--test_env=HOME=",
-                        f"--strategy=TestRunner={TEST_SANDBOX_STRATEGY}",
+            test_profiles = analysis_profile_flags(artifacts, test_phase) if profile_analysis else []
+            run_logged([*prefix, "test", *flags, *test_flags, *test_profiles, "--test_env=HOME=",
+                        f"--strategy=TestRunner={test_strategy}",
                         "--nocache_test_results", "--test_output=errors",
-                        f"--build_event_json_file={artifacts / 'test-events.jsonl'}", *test_targets],
-                       consumer, artifacts / "test.log")
-            verify_tests(artifacts / "test-events.jsonl", test_targets)
+                        f"--build_event_json_file={artifacts / (test_phase + '-events.jsonl')}", *test_targets],
+                       consumer, artifacts / (test_phase + ".log"))
+            verify_tests(artifacts / (test_phase + "-events.jsonl"), test_targets)
+            if native_test_directory is not None:
+                install_base = Path(subprocess.check_output([*prefix, "info", *info_flags, "install_base"],
+                                                           cwd=consumer, text=True).strip()).resolve()
+                native_test_bundle.package(native_test_directory, captured, [work_dir, output_base.resolve(), install_base],
+                                           mappings, native_test_identity(root, module, version),
+                                           test_targets, normalized_label,
+                                           install_base / "embedded_tools/tools/test/test-setup.sh")
             for dependency in config["consumer_deps"]:
                 name, selected_version = dependency["name"], dependency["version"]
                 selected = fetched_modules(output_base, name)
@@ -2198,14 +2300,15 @@ def run(root: Path, module: str, version: str, architecture: str,
                 "module": module, "version": version, "architecture": architecture,
                 "execution_architecture": execution_architecture,
                 "cross_compile": cross_compile,
-                "test_execution": "qemu-aarch64" if cross_compile else "native",
+                "test_execution": ("pending-native-arm64" if native_test_directory is not None
+                                   else "qemu-aarch64" if cross_compile else "native"),
                 "cross_runtime": cross_runtime,
                 "test_container_image": test_container_image,
-                "build_targets": build_targets, "passed_tests": test_targets,
+                "build_targets": build_targets, "passed_tests": test_targets if native_test_directory is None else [],
                 "build_flags": config.get("build_flags", []),
                 "bazel_startup_args": bazel_startup_args or [],
                 "bazel_build_args": bazel_build_args or [],
-                "test_sandbox_strategy": TEST_SANDBOX_STRATEGY,
+                "test_sandbox_strategy": test_strategy,
                 "platform": cross_platforms["target_platform"] if cross_platforms else config["platforms"][architecture],
                 "cross_platforms": cross_platforms,
                 "host_platform": host_platform,
@@ -2226,7 +2329,7 @@ def run(root: Path, module: str, version: str, architecture: str,
             }, indent=2) + "\n")
         finally:
             validation_failed = sys.exc_info()[0] is not None
-            for phase in ("build", "test"):
+            for phase in ("build", "test", "test-capture"):
                 try:
                     collect_failed_action_logs(artifacts / f"{phase}-events.jsonl", work_dir, artifacts)
                 except (OSError, ValueError) as error:
@@ -2243,10 +2346,11 @@ def run(root: Path, module: str, version: str, architecture: str,
                         raise
             testlogs = consumer / "bazel-testlogs"
             if testlogs.exists():
+                log_directory = "test-capture-logs" if native_test_directory is not None else "testlogs"
                 try:
-                    shutil.copytree(testlogs, artifacts / "testlogs", dirs_exist_ok=True)
+                    shutil.copytree(testlogs, artifacts / log_directory, dirs_exist_ok=True)
                 except OSError as error:
-                    print(f"Could not retain validation testlogs: errno={error.errno}", file=sys.stderr)
+                    print(f"Could not retain {log_directory}: errno={error.errno}", file=sys.stderr)
                     if not validation_failed:
                         raise
             test_events = artifacts / "test-events.jsonl"
@@ -2281,8 +2385,6 @@ def main() -> None:
                        help="test every configured version, including historical versions")
     scope.add_argument("--latest", action="store_true", dest="latest_versions",
                        help="test latest non-yanked versions and explicit additional presubmits")
-    planner.add_argument("--p4-runner-profile", choices=("standard", "large"), default="large",
-                         help="AMD64 execution pool for P4C, BMv2, DASH and PINS")
     planner.add_argument("--output", required=True, type=Path)
     synchronizer = subparsers.add_parser("sync-module", help="generate or check an opted-in MODULE overlay")
     synchronizer.add_argument("--module", required=True)
@@ -2302,27 +2404,40 @@ def main() -> None:
     runner.add_argument("--profile-analysis", action="store_true",
                         help="retain JSON traces, Starlark CPU profiles and JVM GC/safepoint logs")
     runner.add_argument("--cross-compile", action="store_true",
-                        help="build ARM64 targets on AMD64 and execute tests with an explicit emulated runtime")
+                        help="build ARM64 targets on AMD64 and either emulate or export the tests")
     runner.add_argument("--test-executor", type=Path,
                         help="absolute ARM64 runtime wrapper, supporting --bind PATH then -- COMMAND")
     runner.add_argument("--test-container-image",
                         help="opt into runtime preparation inside this disposable container, including its digest")
+    runner.add_argument("--native-test-directory", type=Path,
+                        help="export the cross-built test invocations here for a native ARM64 job")
+    native_runner = subparsers.add_parser("run-native-tests")
+    native_runner.add_argument("--module", required=True)
+    native_runner.add_argument("--version", required=True)
+    native_runner.add_argument("--archive", required=True, type=Path)
+    native_runner.add_argument("--sha256", required=True)
+    native_runner.add_argument("--artifacts", required=True, type=Path)
+    native_runner.add_argument("--test-container-image", required=True)
     args = parser.parse_args()
     try:
         if args.command == "plan":
             result = plan(ROOT, args.base, args.head, args.all_versions, args.latest_versions,
-                          published=args.published, push=args.push, p4_runner_profile=args.p4_runner_profile)
+                          published=args.published, push=args.push)
             args.output.parent.mkdir(parents=True, exist_ok=True)
             args.output.write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result, separators=(",", ":")))
             print(f"Selected {len(result['include'])} validation jobs", file=sys.stderr)
         elif args.command == "sync-module":
             sync_module(ROOT, args.module, args.version, args.check)
+        elif args.command == "run-native-tests":
+            run_native_tests(ROOT, args.module, args.version, args.archive, args.sha256,
+                             args.artifacts, args.test_container_image)
         else:
             run(ROOT, args.module, args.version, args.architecture, args.work_dir, args.artifacts,
                 args.bazel, args.test_container_image, args.bazel_startup_arg, args.bazel_build_arg,
-                args.cross_compile, args.test_executor, profile_analysis=args.profile_analysis)
-    except (RegistryError, OSError, subprocess.CalledProcessError) as error:
+                args.cross_compile, args.test_executor, profile_analysis=args.profile_analysis,
+                native_test_directory=args.native_test_directory)
+    except (ValueError, OSError, subprocess.CalledProcessError, tarfile.TarError) as error:
         parser.exit(1, f"Registry CI failed: {error}\n")
 
 

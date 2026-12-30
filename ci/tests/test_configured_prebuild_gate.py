@@ -232,7 +232,7 @@ class ConfiguredGateTests(FixtureTestCase):
             with self.assertRaises(registry_ci.RegistryError):
                 registry_ci.validate_entry(self.root, 'alpha', '1.0.0')
 
-    def test_planner_preserves_upstream_all_cross_route_and_full_ci_selection(self):
+    def test_planner_preserves_native_routes_and_full_ci_selection(self):
         self.entry('alpha', '1.0.0')
         path = self.root / 'modules/alpha/1.0.0/presubmit.json'
         cfg = json.loads(path.read_text())
@@ -246,8 +246,8 @@ class ConfiguredGateTests(FixtureTestCase):
             jobs = registry_ci.plan(self.root, base, head, published=base)['include']
         latest.assert_called_once_with(self.root)
         self.assertEqual([job['architecture'] for job in jobs], ['amd64', 'arm64'])
-        self.assertEqual([job['execution_architecture'] for job in jobs], ['amd64', 'amd64'])
-        self.assertEqual([job['cross_compile'] for job in jobs], [False, True])
+        self.assertEqual([job['execution_architecture'] for job in jobs], ['amd64', 'arm64'])
+        self.assertEqual([job['cross_compile'] for job in jobs], [False, False])
 
     def test_no_optin_no_subprocess_and_gate_before_build(self):
         with mock.patch.object(registry_ci.subprocess, 'run') as run:

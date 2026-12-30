@@ -564,8 +564,8 @@ class SourceMirrorWorkflowScopeTest(unittest.TestCase):
         script = workflow.split("          python3 - <<'PY'\n", 1)[1].split("          PY\n", 1)[0]
         script = "\n".join(line[10:] for line in script.splitlines())
         matrix = {"include": [{"module": "original", "version": "1.0.0", "architecture": architecture,
-                               "execution_architecture": "amd64", "cross_compile": architecture == "arm64",
-                               "runner": REGISTRY_CI.RUNNERS["amd64"]}
+                               "execution_architecture": architecture, "cross_compile": False,
+                               "runner": REGISTRY_CI.RUNNERS[architecture]}
                               for architecture in ("amd64", "arm64")]}
         for branch, repository in (
             ("codex/pigz-source-mirror", "securely1g/sonic-bazel-registry"),
@@ -577,7 +577,7 @@ class SourceMirrorWorkflowScopeTest(unittest.TestCase):
                 with tempfile.TemporaryDirectory(prefix="mirror-workflow-") as temporary:
                     output = Path(temporary) / "output"
                     env = {"EVENT_NAME": "pull_request", "HEAD_REF": branch,
-                           "HEAD_REPOSITORY": repository, "GITHUB_OUTPUT": str(output), "P4_RUNNER_PROFILE": "large",
+                           "HEAD_REPOSITORY": repository, "GITHUB_OUTPUT": str(output),
                            "GITHUB_WORKSPACE": str(ROOT)}
                     with mock.patch.dict(os.environ, env), mock.patch.object(sys, "path", list(sys.path)), \
                             mock.patch.object(Path, "read_text", return_value=json.dumps(matrix)):
