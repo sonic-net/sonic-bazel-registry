@@ -1,0 +1,10 @@
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -1,6 +1,6 @@
+ module(
+     name = "sonic-bmp",
+-    version = "0.1.0",
++    version = "0.1.0-bdc1769b53f031cbaa2d49a99c394a5bb48a2c6e",
+     bazel_compatibility = [
+         ">=8.5.1",
+         "<=8.5.1",

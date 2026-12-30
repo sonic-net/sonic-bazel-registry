@@ -1,0 +1,9 @@
+{
+  "url": "https://github.com/sonic-net/sonic-bmp/archive/bdc1769b53f031cbaa2d49a99c394a5bb48a2c6e.tar.gz",
+  "strip_prefix": "sonic-bmp-bdc1769b53f031cbaa2d49a99c394a5bb48a2c6e",
+  "integrity": "sha256-GYoYTkKk6k6tXmZn59EI4UVjvBb882zgkNwgDz/iC3c=",
+  "patches": {
+    "0001-module-version.patch": "sha256-VDQUApGpVct++mz+LPhxKXYuusBUJ7z0lCUJFy8+dxo="
+  },
+  "patch_strip": 1
+}
