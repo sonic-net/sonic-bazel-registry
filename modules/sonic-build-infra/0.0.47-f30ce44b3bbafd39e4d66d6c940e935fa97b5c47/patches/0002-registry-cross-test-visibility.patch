@@ -1,0 +1,19 @@
+--- a/tools/build_tools/BUILD.bazel
++++ b/tools/build_tools/BUILD.bazel
+@@ -210,6 +210,8 @@ alias(
+         ],
+         data = [":kernel_runtime_amd64"],
+         main = "kernel_cross_runtime_test.py",
++        # Registry tests reuse this executable only on native AMD64.
++        visibility = ["//visibility:public"],
+         tags = ["no-remote-exec"],
+         target_compatible_with = [
+             "@platforms//os:linux",
+@@ -246,6 +248,7 @@ py_test(
+ 
+ py_test(
+     name = "kernel_runtime_test",
++    visibility = ["//visibility:public"],
+     srcs = ["kernel_runtime_test.py"],
+     args = ["$(location :kernel_runtime)"],
+     data = [":kernel_runtime"],
